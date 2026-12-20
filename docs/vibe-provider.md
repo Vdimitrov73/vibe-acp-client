@@ -231,7 +231,14 @@ either streams the install/upgrade command as the reply and spawns nothing.
   fix named, since nobody can answer it inside Vibe's MCP bound). Vibe's own
   gate ask before calling a bridged host tool (`mcp_opencode_host.<tool>`) is
   allowed when `<tool>` was advertised to the session; OpenCode runs the real
-  host tool afterwards under its own permission checks.
+  host tool afterwards under its own permission checks. When `subagent` is in
+  the allowlist, every spawned `vibe-acp` child also gets
+  `VIBE_ENABLE_SUBAGENTS=false`. That environment layer outranks user and
+  project Vibe config and removes Vibe's internal `agents.*` tools (including
+  `agents.spawn`, which is never sent through the ACP permission bridge), so
+  the bridged `mcp_opencode_host.subagent` is the only delegation path. The
+  override still applies when the bridge cannot start, preventing an invisible
+  internal fallback; standalone Vibe CLI use is unaffected.
   Background subagent results arrive as wakes (committed ids persisted,
   replays refused); a message typed mid-turn steers (cancels) the live
   turn - a steer withdrawn from the inbox before the turn is accepted

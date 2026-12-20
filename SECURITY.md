@@ -110,6 +110,14 @@ routes through this client. They do not constrain the agent's own tools.
   filesystem permissions, Vibe's own configuration and allow/deny settings, and
   running in a container or VM if needed - is the user's responsibility, not
   this client's.
+- The OpenCode provider sets `VIBE_ENABLE_SUBAGENTS=false` in the child
+  environment when its `hostTools` allowlist includes `subagent`. Vibe's
+  internal `agents.spawn` tool is allow-by-default and never emits
+  `session/request_permission`, so the permission bridge and instruction text
+  cannot stop it; removing the internal agent tools at config time leaves the
+  bridged `mcp_opencode_host.subagent` as the only delegation path. The
+  override applies only to provider-spawned `vibe-acp` children and remains in
+  effect when the bridge fails to start.
 - Details: finding F2 in the archived real-vibe compatibility audit plus its
   section 7 security observations, and the archived live evidence
   `live-phase2.json` / `live-phase4.json` (all at tag

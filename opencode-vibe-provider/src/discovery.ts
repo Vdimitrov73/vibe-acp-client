@@ -94,6 +94,8 @@ export interface DiscoveryDeps {
   readonly projectDir: string;
   readonly executablePath?: string;
   readonly agentArgs?: readonly string[];
+  /** Environment overrides forwarded to every discovery child process. */
+  readonly env?: Readonly<Record<string, string | undefined>>;
   /**
    * Runtime floor for the outdated placeholder. Defaults to
    * MIN_RUNTIME_VERSION; null disables the check (tests against agents that
@@ -240,6 +242,7 @@ async function probeModels(
       handlers: { fs: false, terminal: false },
       ...(deps.executablePath === undefined ? {} : { executablePath: deps.executablePath }),
       ...(deps.agentArgs === undefined ? {} : { args: [...deps.agentArgs] }),
+      ...(deps.env === undefined ? {} : { env: deps.env }),
     });
     if (floor !== null && !meetsFloor(agent.ledger.agentInfo.version, floor)) {
       return { kind: "placeholder", modelId: OUTDATED_MODEL, text: OUTDATED_TEXT };
@@ -299,6 +302,7 @@ async function probeModels(
           handlers: { fs: false, terminal: false },
           ...(deps.executablePath === undefined ? {} : { executablePath: deps.executablePath }),
           ...(deps.agentArgs === undefined ? {} : { args: [...deps.agentArgs] }),
+          ...(deps.env === undefined ? {} : { env: deps.env }),
         });
         const handle = await probeAgent.createSession();
         const pinnedAgentId = agentResetOptionId(handle.configOptions);
