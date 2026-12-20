@@ -337,8 +337,9 @@ either streams the install/upgrade command as the reply and spawns nothing.
   OpenCode's `ctx.skill.transform` during activation (nothing is written to
   user skill folders). The skill tells Vibe which bridged
   `mcp_opencode_host` tools to prefer (`todowrite`, `skill`, `question` when
-  bridged, `subagent`) and how to delegate with `subagent` (background
-  execution, no polling, exact `provider/model` or
+  bridged, `subagent`) and how to delegate with `subagent` (host-native
+  spawning only while advertised, never Vibe's internal agents namespace,
+  background execution, no polling, exact `provider/model` or
   `provider/model#variant`). When the host skill registry API is absent,
   activation continues and one `skill.disabled` notice is logged.
 - **Settings live in `vibe-agent.json`** (global OpenCode config dir:
