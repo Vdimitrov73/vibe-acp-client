@@ -81,7 +81,9 @@ The path jail and the terminal handlers above constrain only what the agent
 routes through this client. They do not constrain the agent's own tools.
 
 - `vibe-acp` is a separate process. In its local mode (verified against vibe
-  3.1.2, 2026-11-24) it executes its own builtin tools - `file_system.read_file`,
+  3.1.2, 2026-11-24; permission request shape checked in the installed 3.2.7
+  source on 2026-12-19: main-session requests carry only the tool call id and
+  are enriched from cached tool_call updates) it executes its own builtin tools - `file_system.read_file`,
   `file_system.edit`, `file_system.bash` and the rest - inside the Vibe process,
   with direct filesystem and process access as the user who started it.
 - `src/acp/path-guard.ts` and `src/acp/terminal.ts` apply only to ACP reverse
@@ -226,12 +228,19 @@ Never include API keys, tokens or the contents of `~/.vibe`.
   control point is Vibe's own permission system, surfaced through the
   provider's bridge. Never describe a session as sandboxed.
 - Permission bridge: every Vibe `session/request_permission` reaches the
-  OpenCode user through the native permission prompt. The answer is capped
-  at the request's own one-time (`allow_once`-class) option, never
-  `allow_always`, session, permanent or path-scoped; `save: []` is sent on
-  every assert so nothing is persisted; an ACP tool kind the mapping does
-  not know is denied without prompting; deny, abort or timeout answers
-  `cancelled`, which Vibe reads as deny. There is no auto-approval mode.
+  OpenCode user through the native permission prompt. Sparse requests (vibe
+  3.2.7 sends only `toolCallId` for main-session calls) are enriched from the
+  tool-call details streamed earlier as `session/update` notifications;
+  resources come from structured raw-input fields (`file_path`, `command`,
+  `url`, `pattern`, `query`, `name`), never from the prose title except for
+  the documented kind fallback. File paths outside the session cwd assert
+  `external_directory` for the parent-directory glob first, matching
+  OpenCode's built-in file tools. The answer is capped at the request's own
+  one-time (`allow_once`-class) option, never `allow_always`, session,
+  permanent or path-scoped; `save: []` is sent on every assert so nothing is
+  persisted; an ACP tool kind the mapping does not know is denied without
+  prompting; deny, abort or timeout answers `cancelled`, which Vibe reads as
+  deny. There is no auto-approval mode.
 - Child environment: the `buildChildEnv` allowlist only, plus explicit
   overrides. No credential-shaped variables and no `MISTRAL_API_KEY`; the
   plugin never opens `~/.vibe`, `~/.vibe/.env`, a keyring or an OS secret

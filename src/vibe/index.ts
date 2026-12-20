@@ -522,6 +522,14 @@ export async function createVibeAgent(
     // Installed after start(): the last registration wins over the client's
     // fail-closed default, and no tool call can precede session creation.
     permissions.registerAsHandler(client);
+    // Tool-call details stream before a permission request; caching them lets
+    // a request that carries only the tool call id keep its tool name, kind
+    // and raw input.
+    cleanups.push(
+      client.onUpdate((event) => {
+        permissions.observeUpdate(event.sessionId, event.update);
+      }),
+    );
     store.setConnection("ready");
 
     const created = new SessionManager({

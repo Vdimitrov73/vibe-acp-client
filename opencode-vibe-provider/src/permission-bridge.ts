@@ -10,6 +10,7 @@
  * and an abort settles pending requests as cancelled.
  */
 
+import { posix, win32 } from "node:path";
 import type { PendingPermission } from "vibe-acp-client/vibe";
 
 /** The asserted subset of the plugin context (method syntax keeps branded ids assignable). */
@@ -36,64 +37,139 @@ export interface BridgeContext {
 }
 
 /**
- * Tool-name mapping (F4): the action OpenCode evaluates, and the raw
- * input field carrying its resource. A known tool whose field is missing
- * or non-string is refused (never downgraded to the prose title).
+ * One tool-name mapping (F4): the OpenCode action to evaluate and the raw
+ * input fields that carry its resource. Vibe 3.2.7 sends raw inputs with
+ * snake_case keys (`file_path`), older callers with camelCase (`filePath`);
+ * both spellings are accepted. A known tool whose field is missing or
+ * non-string is refused (never downgraded to the prose title).
  */
-const NAME_ACTIONS: Readonly<Record<string, { readonly action: string; readonly field: string; readonly path?: boolean }>> = {
-  write_file: { action: "edit", field: "filePath", path: true },
-  edit: { action: "edit", field: "filePath", path: true },
-  bash: { action: "shell", field: "command" },
-  git_bash: { action: "shell", field: "command" },
-  powershell: { action: "shell", field: "command" },
-  "process.start": { action: "shell", field: "command" },
-  grep: { action: "grep", field: "pattern" },
-  web_fetch: { action: "webfetch", field: "url" },
-  web_search: { action: "websearch", field: "query" },
-  read_file: { action: "read", field: "filePath", path: true },
-};
-
-function normalizePathResource(value: string, cwd: string | undefined): string {
-  const slashed = value.replace(/\\/g, "/");
-  if (cwd === undefined) return slashed;
-  const base = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
-  const prefix = `${base}/`;
-  if (slashed === base) return ".";
-  if (slashed.startsWith(prefix)) return slashed.slice(prefix.length);
-  return slashed;
+interface NameAction {
+  readonly action: string;
+  readonly fields: readonly string[];
+  readonly path?: boolean;
 }
 
-function fieldResource(request: PendingPermission, field: string): string | null {
+const FILE_PATH_FIELDS = ["filePath", "file_path"] as const;
+
+const NAME_ACTIONS: Readonly<Record<string, NameAction>> = {
+  write_file: { action: "edit", fields: FILE_PATH_FIELDS, path: true },
+  "file_system.write_file": { action: "edit", fields: FILE_PATH_FIELDS, path: true },
+  edit: { action: "edit", fields: FILE_PATH_FIELDS, path: true },
+  "file_system.edit": { action: "edit", fields: FILE_PATH_FIELDS, path: true },
+  bash: { action: "shell", fields: ["command"] },
+  "file_system.bash": { action: "shell", fields: ["command"] },
+  git_bash: { action: "shell", fields: ["command"] },
+  powershell: { action: "shell", fields: ["command"] },
+  "process.start": { action: "shell", fields: ["command"] },
+  grep: { action: "grep", fields: ["pattern"] },
+  web_fetch: { action: "webfetch", fields: ["url"] },
+  "vibe.web_fetch": { action: "webfetch", fields: ["url"] },
+  "connector_web_search.open_url": { action: "webfetch", fields: ["url"] },
+  web_search: { action: "websearch", fields: ["query"] },
+  "vibe.web_search": { action: "websearch", fields: ["query"] },
+  read_file: { action: "read", fields: FILE_PATH_FIELDS, path: true },
+  "file_system.read_file": { action: "read", fields: FILE_PATH_FIELDS, path: true },
+  skill: { action: "skill", fields: ["name"] },
+};
+
+/** Windows absolute paths (drive or UNC) need win32 path rules on any host. */
+const WINDOWS_ABSOLUTE = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+const WEB_URL = /^https?:\/\//i;
+
+interface LocatedPath {
+  /** Resource passed to the action's permission assert. */
+  readonly resource: string;
+  /** Parent-directory glob for the `external_directory` assert, when outside cwd. */
+  readonly externalDirectory?: string;
+}
+
+/**
+ * Resolves a tool-supplied path against the session cwd. Inside the cwd the
+ * resource is the cwd-relative path (OpenCode's convention); outside it the
+ * absolute slashed path is the resource and the parent directory glob is the
+ * `external_directory` resource OpenCode's built-in file tools would assert.
+ */
+function locatePath(value: string, cwd: string | undefined): LocatedPath {
+  const slashed = value.replace(/\\/g, "/");
+  if (cwd === undefined) return { resource: slashed };
+  const windows = WINDOWS_ABSOLUTE.test(cwd) || WINDOWS_ABSOLUTE.test(value);
+  const api = windows ? win32 : posix;
+  const base = api.resolve(cwd);
+  const absolute = api.resolve(base, value);
+  const fold = (candidate: string): string => (windows ? candidate.toLowerCase() : candidate);
+  const foldedBase = fold(base);
+  const foldedAbsolute = fold(absolute);
+  const separator = foldedBase.endsWith(api.sep) ? "" : api.sep;
+  if (
+    foldedAbsolute === foldedBase ||
+    foldedAbsolute.startsWith(`${foldedBase}${separator}`)
+  ) {
+    const relative = api.relative(base, absolute).replace(/\\/g, "/");
+    return { resource: relative.length > 0 ? relative : "." };
+  }
+  const resource = absolute.replace(/\\/g, "/");
+  const directory = api
+    .dirname(absolute)
+    .replace(/\\/g, "/")
+    .replace(/\/+$/, "");
+  return { resource, externalDirectory: directory.length > 0 ? `${directory}/*` : "/*" };
+}
+
+function fieldResource(request: PendingPermission, fields: readonly string[]): string | null {
   const raw = request.toolCall.rawInput;
   if (typeof raw !== "object" || raw === null) return null;
-  const value = (raw as Record<string, unknown>)[field];
-  return typeof value === "string" && value.length > 0 ? value : null;
+  const record = raw as Record<string, unknown>;
+  for (const field of fields) {
+    const value = record[field];
+    if (typeof value === "string" && value.length > 0) return value;
+  }
+  return null;
 }
 
 const ALLOW: { readonly kind: "allow_once" } = { kind: "allow_once" };
 const DENY: { readonly kind: "deny" } = { kind: "deny" };
 
+export interface PermissionMapping {
+  readonly action: string;
+  readonly resources: readonly [string];
+  /**
+   * When a file operation leaves the session cwd, the `external_directory`
+   * resource OpenCode asserts before the action itself (same shape its
+   * built-in file tools use: the parent directory followed by `/*`).
+   */
+  readonly externalDirectory?: readonly [string];
+}
+
 /**
  * The mapping table (F4): known tool names map first (write_file/edit ->
- * edit[filePath], bash family -> shell[command], grep/web_fetch/web_search/
- * read_file likewise) with the resource extracted from the raw input
+ * edit[file_path], bash family -> shell[command], grep/web_fetch/web_search/
+ * read_file/skill likewise) with the resource extracted from the raw input
  * field; a known tool missing its field is refused. Unknown names fall
- * back to the kind table (read/edit family/execute) with the title as
- * resource. Resources are data, never parsed as instructions.
+ * back to the kind table (read/edit family/execute/fetch) with the title as
+ * resource. An unknown generic tool carrying a structured http(s) `url`
+ * field maps to webfetch from that field only, never from the prose title.
+ * Resources are data, never parsed as instructions.
  */
 export function mapPermissionRequest(
   request: PendingPermission,
   cwd?: string,
-): { readonly action: string; readonly resources: readonly [string] } | null {
+): PermissionMapping | null {
   const name = request.toolCall.name?.trim() ?? "";
   const byName = NAME_ACTIONS[name];
   if (byName !== undefined) {
-    const resource = fieldResource(request, byName.field);
+    const resource = fieldResource(request, byName.fields);
     if (resource === null) return null;
-    return {
-      action: byName.action,
-      resources: [byName.path === true ? normalizePathResource(resource, cwd) : resource],
-    };
+    if (byName.path === true) {
+      const located = locatePath(resource, cwd);
+      return {
+        action: byName.action,
+        resources: [located.resource],
+        ...(located.externalDirectory === undefined
+          ? {}
+          : { externalDirectory: [located.externalDirectory] }),
+      };
+    }
+    return { action: byName.action, resources: [resource] };
   }
   const kind = request.toolCall.kind.trim().toLowerCase();
   const title = request.toolCall.title.trim();
@@ -109,8 +185,17 @@ export function mapPermissionRequest(
       return { action: "edit", resources: [resource] };
     case "execute":
       return { action: "shell", resources: [resource] };
-    default:
+    case "fetch":
+      return WEB_URL.test(resource) ? { action: "webfetch", resources: [resource] } : null;
+    default: {
+      // Connector/MCP tools arrive as kind "other"; a URL in the structured
+      // raw input is the only safe way to classify them as a web fetch.
+      const url = fieldResource(request, ["url", "uri"]);
+      if (url !== null && WEB_URL.test(url)) {
+        return { action: "webfetch", resources: [url] };
+      }
       return null;
+    }
   }
 }
 
@@ -123,22 +208,37 @@ export function createPermissionBridge(options: {
     const mapping = mapPermissionRequest(request, options.context.cwd);
     if (mapping === null) return DENY;
     if (options.signal.aborted) return DENY;
+    const target = {
+      sessionID: options.context.sessionID,
+      ...(options.context.agent === undefined ? {} : { agent: options.context.agent }),
+    };
+    const metadata = {
+      requestId: request.id,
+      acpSessionId: request.sessionId,
+      toolCallId: request.toolCall.toolCallId,
+      tool: request.toolCall.name,
+      title: request.toolCall.title,
+      kind: request.toolCall.kind,
+      dangerous: request.dangerous,
+    };
     try {
+      if (mapping.externalDirectory !== undefined) {
+        // OpenCode's built-in file tools gate paths outside the workspace
+        // with external_directory before evaluating the action itself.
+        await options.assert({
+          ...target,
+          action: "external_directory",
+          resources: [...mapping.externalDirectory],
+          save: [],
+          metadata: { ...metadata, action: mapping.action },
+        });
+      }
       await options.assert({
-        sessionID: options.context.sessionID,
-        ...(options.context.agent === undefined ? {} : { agent: options.context.agent }),
+        ...target,
         action: mapping.action,
         resources: [...mapping.resources],
         save: [],
-        metadata: {
-          requestId: request.id,
-          acpSessionId: request.sessionId,
-          toolCallId: request.toolCall.toolCallId,
-          tool: request.toolCall.name,
-          title: request.toolCall.title,
-          kind: request.toolCall.kind,
-          dangerous: request.dangerous,
-        },
+        metadata,
       });
       return ALLOW;
     } catch {

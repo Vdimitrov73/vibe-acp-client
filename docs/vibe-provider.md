@@ -182,11 +182,16 @@ either streams the install/upgrade command as the reply and spawns nothing.
    and published on the provider RPC (`rpc.opencode-vibe-provider.cost`);
    a bounded log file and deduped notices (`pending`/`notice`) carry
    diagnostics to stderr, `opencode-vibe-provider.log` in the host log
-   directory, and RPC surfaces. Vibe
-   permission requests follow strict bridge rules: mapped kinds
-   (`read`, `edit` family, `execute`) assert
-   through OpenCode with `save: []` and one-time-only answers; anything else
-   is denied without asking. Deleted OpenCode sessions dispose their Vibe
+   directory, and RPC surfaces. Vibe permission requests follow strict bridge
+   rules: the facade enriches a sparse request (vibe 3.2.7 main-session calls
+   carry only `toolCallId`) from cached `session/update` tool-call details,
+   including `_meta.tool_name`. Known tool names map first with structured raw
+   input fields (`file_path`/`filePath`, `command`, `url`, `pattern`, `query`,
+   `name`); unknown tools fall back to the kind table, and a structured
+   http(s) `url` maps to `webfetch`. File paths outside the session cwd assert
+   `external_directory` for the parent-directory glob before the action.
+   Every assert uses `save: []` and one-time-only answers; anything else is
+   denied without asking. Deleted OpenCode sessions dispose their Vibe
    session immediately.
 
 ## Limitations (vs. the reference provider)

@@ -43,6 +43,27 @@ export const DEFAULT_PERMISSION_TIMEOUT_MS = 300_000;
 /** How many settled outcomes are retained for late `waitForAnswer` calls. */
 const SETTLED_HISTORY_LIMIT = 128;
 
+/** How many streamed tool-call details are kept to enrich sparse permission requests. */
+const TOOL_CALL_CACHE_LIMIT = 512;
+
+/** Details a `session/update` tool_call notification carried for one tool call. */
+interface CachedToolCall {
+  title?: string;
+  name?: string;
+  kind?: string;
+  rawInput?: unknown;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
 /** Caller contract violation (unknown request id, option not offered). */
 export class PermissionError extends AppError {
   constructor(message: string) {
@@ -92,6 +113,7 @@ export class PermissionManager {
   private readonly listeners = new Set<PermissionManagerListener>();
   private readonly pending = new Map<string, PendingRecord>();
   private readonly settled = new Map<string, PermissionOutcome>();
+  private readonly toolCalls = new Map<string, CachedToolCall>();
   private counter = 0;
 
   constructor(options: PermissionManagerOptions = {}) {
@@ -129,6 +151,45 @@ export class PermissionManager {
       methods.client.session.requestPermission,
       (params) => this.request(params),
     );
+  }
+
+  /**
+   * Records tool-call details from a `session/update` notification so a later
+   * sparse `session/request_permission` can be enriched. Vibe 3.2.7 sends
+   * main-session permission requests carrying only the tool call id; the
+   * title, kind, name and raw input were streamed earlier as tool_call
+   * notifications. The cache is keyed per session and bounded.
+   */
+  observeUpdate(sessionId: string, update: unknown): void {
+    const record = asRecord(update);
+    if (record === undefined) return;
+    const type = record["sessionUpdate"];
+    if (type !== "tool_call" && type !== "tool_call_update") return;
+    const toolCallId = nonEmptyString(record["toolCallId"]);
+    if (toolCallId === undefined) return;
+
+    const key = this.toolCallKey(sessionId, toolCallId);
+    const next: CachedToolCall = { ...(this.toolCalls.get(key) ?? {}) };
+    const title = nonEmptyString(record["title"]);
+    if (title !== undefined) next.title = title;
+    const kind = nonEmptyString(record["kind"]);
+    if (kind !== undefined) next.kind = kind;
+    const meta = asRecord(record["_meta"]);
+    const metaToolName = nonEmptyString(meta?.["tool_name"]);
+    const name = metaToolName ?? nonEmptyString(record["name"]);
+    if (name !== undefined) next.name = name;
+    if (record["rawInput"] !== undefined && record["rawInput"] !== null) {
+      next.rawInput = record["rawInput"];
+    }
+
+    // Refresh insertion order so the oldest entry is evicted first.
+    this.toolCalls.delete(key);
+    this.toolCalls.set(key, next);
+    while (this.toolCalls.size > TOOL_CALL_CACHE_LIMIT) {
+      const oldest = this.toolCalls.keys().next();
+      if (oldest.done === true) break;
+      this.toolCalls.delete(oldest.value);
+    }
   }
 
   /**
@@ -221,13 +282,28 @@ export class PermissionManager {
     return record.promise;
   }
 
+  private toolCallKey(sessionId: string, toolCallId: string): string {
+    return `${sessionId}\u0000${toolCallId}`;
+  }
+
   private buildPending(params: RequestPermissionRequest): PendingPermission {
+    const rawToolCall = asRecord(params.toolCall) ?? {};
+    const cached = this.toolCalls.get(
+      this.toolCallKey(params.sessionId, params.toolCall.toolCallId),
+    );
+    const meta = asRecord(rawToolCall["_meta"]);
+    const metaToolName = nonEmptyString(meta?.["tool_name"]);
+    const requestRawInput = rawToolCall["rawInput"];
+    const rawInput =
+      requestRawInput !== undefined && requestRawInput !== null
+        ? requestRawInput
+        : cached?.rawInput;
     const toolCall: PermissionToolCallSummary = {
       toolCallId: toToolCallId(params.toolCall.toolCallId),
-      title: params.toolCall.title ?? params.toolCall.toolCallId,
-      name: params.toolCall.name ?? null,
-      kind: params.toolCall.kind ?? "other",
-      ...(params.toolCall.rawInput === undefined ? {} : { rawInput: params.toolCall.rawInput }),
+      title: params.toolCall.title ?? cached?.title ?? params.toolCall.toolCallId,
+      name: params.toolCall.name ?? metaToolName ?? cached?.name ?? null,
+      kind: params.toolCall.kind ?? cached?.kind ?? "other",
+      ...(rawInput === undefined ? {} : { rawInput }),
     };
     const options = params.options.map((option) => ({
       optionId: option.optionId,

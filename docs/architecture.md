@@ -633,6 +633,7 @@ export class PermissionManager {
   get defaultMode(): PermissionDefaultMode;   // "ask" today
   get pendingCount(): number;
   registerAsHandler(host: PermissionHandlerHost): void;
+  observeUpdate(sessionId: string, update: unknown): void;
   request(params: RequestPermissionRequest): Promise<RequestPermissionResponse>;
   list(): readonly PendingPermission[];
   waitForAnswer(requestId: string): Promise<PermissionOutcome>;
@@ -647,7 +648,13 @@ listener the manager denies immediately. Dangerous requests (tool kinds
 `execute/edit/write/delete/move`, or any session-wide/permanent grant option)
 are never auto-approved. Timeout (default 300 s) answers `cancelled`, which
 vibe treats as DENY. A reject option also maps to `cancelled`; option ids are
-never hardcoded.
+never hardcoded. `observeUpdate` is fed every `session/update` notification
+(from the facade's `client.onUpdate` listener) and caches the title, kind,
+tool name (`_meta.tool_name`) and raw input of streamed `tool_call` /
+`tool_call_update` entries (bounded, keyed per session). A permission request
+that carries only the tool call id (vibe 3.2.7 main-session shape) is
+enriched from that cache before its `dangerous` classification and before
+the consumer sees it.
 
 ### 7.8 Config manager (component 10)
 
