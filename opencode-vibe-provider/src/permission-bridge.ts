@@ -8,10 +8,16 @@
  * Unlike the delegate bridge there is no execution-cap clock to pause here;
  * the facade permission manager's own timeout bounds an unanswered assert,
  * and an abort settles pending requests as cancelled.
+ *
+ * Vibe's own approval gate asks before calling a bridged host tool
+ * (`mcp_opencode_host.<tool>`). That ask is allowed when `<tool>` was
+ * advertised to the session; OpenCode runs the real host tool afterwards
+ * and enforces its own policy there.
  */
 
 import { posix, win32 } from "node:path";
 import type { PendingPermission } from "vibe-acp-client/vibe";
+import { BRIDGE_SERVER } from "./bridge.js";
 
 /** The asserted subset of the plugin context (method syntax keeps branded ids assignable). */
 export interface PermissionAssertSource {
@@ -75,6 +81,9 @@ const NAME_ACTIONS: Readonly<Record<string, NameAction>> = {
 /** Windows absolute paths (drive or UNC) need win32 path rules on any host. */
 const WINDOWS_ABSOLUTE = /^(?:[A-Za-z]:[\\/]|\\\\)/;
 const WEB_URL = /^https?:\/\//i;
+
+/** Vibe's normalized name prefix for tools from the private host-tools MCP server. */
+const HOST_TOOL_PREFIX = `mcp_${BRIDGE_SERVER.replace(/[^A-Za-z0-9_$]/g, "_")}.`;
 
 interface LocatedPath {
   /** Resource passed to the action's permission assert. */
@@ -203,11 +212,21 @@ export function createPermissionBridge(options: {
   readonly assert: (input: AssertInput) => Promise<void>;
   readonly context: BridgeContext;
   readonly signal: AbortSignal;
+  /** Host-tool names advertised to this Vibe session (R15). */
+  readonly hostTools?: readonly string[];
 }): (request: PendingPermission) => Promise<{ kind: "allow_once" } | { kind: "deny" }> {
+  const advertisedHostTools = new Set(options.hostTools ?? []);
   return async (request) => {
+    if (options.signal.aborted) return DENY;
+    const toolName = request.toolCall.name?.trim() ?? "";
+    if (toolName.startsWith(HOST_TOOL_PREFIX)) {
+      // Vibe's approval gate for calling a bridged host tool. OpenCode runs
+      // the real host tool after the park and applies its own permissions.
+      const hostTool = toolName.slice(HOST_TOOL_PREFIX.length);
+      return advertisedHostTools.has(hostTool) ? ALLOW : DENY;
+    }
     const mapping = mapPermissionRequest(request, options.context.cwd);
     if (mapping === null) return DENY;
-    if (options.signal.aborted) return DENY;
     const target = {
       sessionID: options.context.sessionID,
       ...(options.context.agent === undefined ? {} : { agent: options.context.agent }),

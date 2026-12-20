@@ -2283,6 +2283,7 @@ export class SessionRegistry {
               cwd: input.cwd,
               ...(input.agentName === undefined ? {} : { agent: input.agentName }),
             },
+            hostTools: live.advertTools.map((tool) => tool.name),
             signal: input.signal ?? new AbortController().signal,
           });
     live.onEvent.current = (event) => {

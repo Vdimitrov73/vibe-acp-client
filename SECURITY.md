@@ -227,20 +227,23 @@ Never include API keys, tokens or the contents of `~/.vibe`.
   path jail nor any session-workspace containment sandboxes them. The
   control point is Vibe's own permission system, surfaced through the
   provider's bridge. Never describe a session as sandboxed.
-- Permission bridge: every Vibe `session/request_permission` reaches the
-  OpenCode user through the native permission prompt. Sparse requests (vibe
-  3.2.7 sends only `toolCallId` for main-session calls) are enriched from the
-  tool-call details streamed earlier as `session/update` notifications;
-  resources come from structured raw-input fields (`file_path`, `command`,
-  `url`, `pattern`, `query`, `name`), never from the prose title except for
-  the documented kind fallback. File paths outside the session cwd assert
-  `external_directory` for the parent-directory glob first, matching
+- Permission bridge: every Vibe `session/request_permission` for a native
+  tool reaches the OpenCode user through the native permission prompt. Sparse
+  requests (vibe 3.2.7 sends only `toolCallId` for main-session calls) are
+  enriched from the tool-call details streamed earlier as `session/update`
+  notifications; resources come from structured raw-input fields (`file_path`,
+  `command`, `url`, `pattern`, `query`, `name`), never from the prose title
+  except for the documented kind fallback. File paths outside the session cwd
+  assert `external_directory` for the parent-directory glob first, matching
   OpenCode's built-in file tools. The answer is capped at the request's own
   one-time (`allow_once`-class) option, never `allow_always`, session,
   permanent or path-scoped; `save: []` is sent on every assert so nothing is
   persisted; an ACP tool kind the mapping does not know is denied without
   prompting; deny, abort or timeout answers `cancelled`, which Vibe reads as
-  deny. There is no auto-approval mode.
+  deny. There is no auto-approval mode. Vibe's own gate ask for a bridged host
+  tool (`mcp_opencode_host.<tool>`) is answered allow only when `<tool>` was
+  advertised to that session; OpenCode then runs the host tool under its own
+  permission checks, and unadvertised or unknown names are denied.
 - Child environment: the `buildChildEnv` allowlist only, plus explicit
   overrides. No credential-shaped variables and no `MISTRAL_API_KEY`; the
   plugin never opens `~/.vibe`, `~/.vibe/.env`, a keyring or an OS secret

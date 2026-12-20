@@ -176,4 +176,67 @@ describe("createPermissionBridge", () => {
     expect(decision).toEqual({ kind: "deny" });
     expect(calls).toEqual([]);
   });
+
+  it("allows the Vibe gate ask for an advertised bridged host tool without an assert", async () => {
+    const calls: string[] = [];
+    const bridge = createPermissionBridge({
+      context: { sessionID: "ses-1", cwd: "/tmp/ws" },
+      signal: new AbortController().signal,
+      hostTools: ["subagent", "openchamber"],
+      assert: async (input) => {
+        calls.push(input.action);
+      },
+    });
+
+    const decision = await bridge(
+      request({
+        name: "mcp_opencode_host.subagent",
+        kind: "other",
+        title: "mcp_opencode_host.subagent",
+        rawInput: null,
+      }) as never,
+    );
+
+    expect(decision).toEqual({ kind: "allow_once" });
+    expect(calls).toEqual([]);
+  });
+
+  it("denies bridged host-tool asks that were not advertised to this session", async () => {
+    const calls: string[] = [];
+    const bridge = createPermissionBridge({
+      context: { sessionID: "ses-1", cwd: "/tmp/ws" },
+      signal: new AbortController().signal,
+      hostTools: ["openchamber"],
+      assert: async (input) => {
+        calls.push(input.action);
+      },
+    });
+
+    expect(
+      await bridge(request({ name: "mcp_opencode_host.subagent" }) as never),
+    ).toEqual({ kind: "deny" });
+    expect(
+      await bridge(request({ name: "mcp_other.subagent" }) as never),
+    ).toEqual({ kind: "deny" });
+    expect(calls).toEqual([]);
+  });
+
+  it("denies an advertised host-tool ask when the turn is aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const calls: string[] = [];
+    const bridge = createPermissionBridge({
+      context: { sessionID: "ses-1", cwd: "/tmp/ws" },
+      signal: controller.signal,
+      hostTools: ["subagent"],
+      assert: async (input) => {
+        calls.push(input.action);
+      },
+    });
+
+    expect(
+      await bridge(request({ name: "mcp_opencode_host.subagent" }) as never),
+    ).toEqual({ kind: "deny" });
+    expect(calls).toEqual([]);
+  });
 });

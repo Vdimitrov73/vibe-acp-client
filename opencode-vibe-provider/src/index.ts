@@ -197,9 +197,13 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
             );
             return undefined;
           }
-          notifier.warn(
-            `elicitation: loopback form service unavailable (${connection.disabled ?? "unknown reason"}); falling back to the plugin form surface`,
-          );
+          const fallback = formSurfaceOf(ctx);
+          if (fallback === undefined) {
+            notifier.warn(
+              `elicitation: loopback form service unavailable (${connection.disabled ?? "unknown reason"}); questions will not be asked`,
+            );
+          }
+          return fallback;
         }
         return formSurfaceOf(ctx);
       };

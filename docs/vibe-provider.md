@@ -228,7 +228,10 @@ either streams the install/upgrade command as the reply and spawns nothing.
   stream with a non-provider-executed tool-call; OpenCode executes the
   native tool and the continuation request resolves the park (one park
   per turn; a policy `ask` on a bridged tool is rejected with the policy
-  fix named, since nobody can answer it inside Vibe's MCP bound).
+  fix named, since nobody can answer it inside Vibe's MCP bound). Vibe's own
+  gate ask before calling a bridged host tool (`mcp_opencode_host.<tool>`) is
+  allowed when `<tool>` was advertised to the session; OpenCode runs the real
+  host tool afterwards under its own permission checks.
   Background subagent results arrive as wakes (committed ids persisted,
   replays refused); a message typed mid-turn steers (cancels) the live
   turn - a steer withdrawn from the inbox before the turn is accepted
