@@ -68,7 +68,7 @@ The ACP core is consumed through one headless facade, `src/vibe/index.ts`
 | Consumer | Entry point | Uses the facade for |
 |---|---|---|
 | A. Standalone diagnostic CLI | `src/cli/main.ts` (`--check`) | process discovery/spawn and the `initialize` handshake only |
-| C. OpenCode provider plugin | `opencode-vibe-provider/src/index.ts`, provider `vibe-agent` | throwaway discovery session (model/thinking choices, fingerprint-keyed stale-while-revalidate 6 h catalogue cache with atomic deduplicated background refresh, `_meta.thinking_levels`, models.dev output limits), then persistent subprocess plus ACP session per OpenCode session with incremental delivery, `/compact` mirroring of host checkpoints, title hook, idle retirement + `session/load` resume, reasoning/tool/plan streaming, occupancy usage + spend tracking, generation routing across plugin reloads, a permission bridge, `vibe-agent.json` settings with file-only security keys, durable session rows with inflight/replay recovery, allowance gate, elicitation forms, an off-by-default host-tools MCP bridge with parks/wakes/steer, native fork/rewind lineage with foreign catch-up, a prestart spare, diagnostics RPC/log, and a bounded per-turn reuse/rebuild trace exposed through RPC and the optional `VIBE_ACP_DEBUG` JSONL file; see `docs/vibe-provider.md` |
+| C. OpenCode provider plugin | `opencode-vibe-provider/src/index.ts`, provider `vibe-agent` | throwaway discovery session (model/thinking choices, fingerprint-keyed stale-while-revalidate 6 h catalogue cache with atomic deduplicated background refresh, `_meta.thinking_levels`, models.dev output limits), then persistent subprocess plus ACP session per OpenCode session with incremental delivery, `/compact` mirroring of host checkpoints, title hook, idle retirement + `session/load` resume, reasoning/tool/plan streaming, occupancy usage + spend tracking, generation routing across plugin reloads, a permission bridge, `vibe-agent.json` settings with file-only security keys, durable session rows with inflight/replay recovery, allowance gate, elicitation forms, an off-by-default host-tools MCP bridge with parks/wakes/steer (when its `subagent` tool is allowlisted, Vibe's internal subagents are disabled in every spawned child so delegation stays host-visible), native fork/rewind lineage with foreign catch-up, a prestart spare, diagnostics RPC/log, and a bounded per-turn reuse/rebuild trace exposed through RPC and the optional `VIBE_ACP_DEBUG` JSONL file; see `docs/vibe-provider.md` |
 | D. Other ACP consumers (e.g. Hermes host plugin) | `vibe-acp-client/vibe` | the same facade directly; default `clientInfo.version` comes from `package.json` and core errors are provider-neutral |
 
 The former `opencode-plugin/` delegate package was removed on 2026-12-12;
@@ -633,6 +633,7 @@ export class PermissionManager {
   get defaultMode(): PermissionDefaultMode;   // "ask" today
   get pendingCount(): number;
   registerAsHandler(host: PermissionHandlerHost): void;
+  observeUpdate(sessionId: string, update: unknown): void;
   request(params: RequestPermissionRequest): Promise<RequestPermissionResponse>;
   list(): readonly PendingPermission[];
   waitForAnswer(requestId: string): Promise<PermissionOutcome>;
@@ -647,7 +648,13 @@ listener the manager denies immediately. Dangerous requests (tool kinds
 `execute/edit/write/delete/move`, or any session-wide/permanent grant option)
 are never auto-approved. Timeout (default 300 s) answers `cancelled`, which
 vibe treats as DENY. A reject option also maps to `cancelled`; option ids are
-never hardcoded.
+never hardcoded. `observeUpdate` is fed every `session/update` notification
+(from the facade's `client.onUpdate` listener) and caches the title, kind,
+tool name (`_meta.tool_name`) and raw input of streamed `tool_call` /
+`tool_call_update` entries (bounded, keyed per session). A permission request
+that carries only the tool call id (vibe 3.2.7 main-session shape) is
+enriched from that cache before its `dangerous` classification and before
+the consumer sees it.
 
 ### 7.8 Config manager (component 10)
 

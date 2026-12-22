@@ -113,7 +113,7 @@ export interface VibeModelDeps {
   readonly readIdentity?: (agent: VibeAgent, sessionID: string) => Promise<unknown>;
   readonly readAccount?: (agent: VibeAgent, sessionID: string) => Promise<unknown>;
   readonly allowPayg?: boolean;
-  /** Env overrides forwarded to the facade child (tests). */
+  /** Env overrides forwarded to the facade child. */
   readonly env?: Readonly<Record<string, string | undefined>>;
   /** Visible provider notices (thinking clamp/pin fallbacks). */
   readonly onNotice?: (level: "info" | "warning" | "error", message: string) => void;

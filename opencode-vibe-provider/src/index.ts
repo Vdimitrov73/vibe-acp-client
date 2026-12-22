@@ -83,6 +83,7 @@ export interface ProviderPluginDeps {
     readonly projectDir: string;
     readonly executablePath?: string;
     readonly agentArgs?: readonly string[];
+    readonly env?: Readonly<Record<string, string | undefined>>;
     readonly cachePath?: string;
     readonly cacheKey?: string;
     readonly resolvedExecutablePath?: string;
@@ -130,6 +131,16 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
       const fileResult = readSettingsFile(settingsFilePath);
       const resolved = resolveOptions(ctx.options, fileResult.settings, settingsFilePath);
       const options = resolved.options;
+      // A bridged OpenCode subagent is the only delegation path OpenCode can
+      // see. Vibe's built-in agents.spawn is never sent through the host
+      // permission bridge, so text instructions cannot stop a model from
+      // using it. Vibe's environment config layer outranks user and project
+      // config.toml; turning this feature off removes Vibe's internal agent
+      // tools from the runtime while the host subagent stays advertised.
+      const providerEnv: Readonly<Record<string, string>> | undefined =
+        Array.isArray(options.hostTools) && options.hostTools.includes("subagent")
+          ? { VIBE_ENABLE_SUBAGENTS: "false" }
+          : undefined;
       for (const warning of [...fileResult.warnings, ...resolved.warnings]) {
         notifier.warn(warning);
       }
@@ -197,9 +208,13 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
             );
             return undefined;
           }
-          notifier.warn(
-            `elicitation: loopback form service unavailable (${connection.disabled ?? "unknown reason"}); falling back to the plugin form surface`,
-          );
+          const fallback = formSurfaceOf(ctx);
+          if (fallback === undefined) {
+            notifier.warn(
+              `elicitation: loopback form service unavailable (${connection.disabled ?? "unknown reason"}); questions will not be asked`,
+            );
+          }
+          return fallback;
         }
         return formSurfaceOf(ctx);
       };
@@ -279,6 +294,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         ...(createAgent === undefined ? {} : { createAgent }),
         ...(options.binary === undefined ? {} : { executablePath: options.binary }),
         ...(options.args === undefined ? {} : { agentArgs: options.args }),
+        ...(providerEnv === undefined ? {} : { env: providerEnv }),
         permission: permissionSource,
         trackAgent,
         getPrice: (modelId) => prices.get(modelId),
@@ -348,6 +364,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         ...(createAgent === undefined ? {} : { createAgent }),
         ...(options.binary === undefined ? {} : { executablePath: options.binary }),
         ...(options.args === undefined ? {} : { agentArgs: options.args }),
+        ...(providerEnv === undefined ? {} : { env: providerEnv }),
         ...(options.startupTimeoutMs === undefined
           ? {}
           : { startupTimeoutMs: options.startupTimeoutMs }),
@@ -374,6 +391,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         ...(createAgent === undefined ? {} : { createAgent }),
         ...(options.binary === undefined ? {} : { executablePath: options.binary }),
         ...(options.args === undefined ? {} : { agentArgs: options.args }),
+        ...(providerEnv === undefined ? {} : { env: providerEnv }),
         ...(options.minVersion === undefined ? {} : { minVersion: options.minVersion }),
         cachePath: deps.catalogCachePath ?? catalogCachePath(),
         cacheKey: options.binary ?? "path-default",

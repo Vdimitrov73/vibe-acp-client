@@ -450,6 +450,108 @@ describe("PermissionManager queue, cancel and events", () => {
   });
 });
 
+describe("PermissionManager sparse request enrichment", () => {
+  it("fills title, name, kind and raw input from an earlier tool_call update", async () => {
+    const manager = new PermissionManager({ timeoutMs: 5000 });
+    const events = capture(manager);
+    manager.observeUpdate("sess-test", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-sparse",
+      title: "Run curl",
+      kind: "execute",
+      rawInput: { command: "curl https://example.test" },
+      _meta: { tool_name: "bash", effect_kind: "shell" },
+    });
+
+    const response = manager.request({
+      sessionId: "sess-test",
+      toolCall: { toolCallId: "tc-sparse" } as acp.ToolCallUpdate,
+      options: [
+        wireOption({ optionId: "allow_once" }),
+        wireOption({ optionId: "allow_always", kind: "allow_always" }),
+        wireOption({ optionId: "reject_once", kind: "reject_once" }),
+      ],
+    });
+    const queued = events.find((event) => event.type === "request");
+    expect(queued?.type === "request" ? queued.request.toolCall : undefined).toEqual({
+      toolCallId: "tc-sparse",
+      title: "Run curl",
+      name: "bash",
+      kind: "execute",
+      rawInput: { command: "curl https://example.test" },
+    });
+    expect(queued?.type === "request" ? queued.request.dangerous : undefined).toBe(true);
+
+    manager.answer(pendingId(manager), "allow_once");
+    await expect(response).resolves.toEqual({
+      outcome: { outcome: "selected", optionId: "allow_once" },
+    });
+  });
+
+  it("merges incremental tool_call_update fields and reads _meta on the request", async () => {
+    const manager = new PermissionManager({ timeoutMs: 5000 });
+    const events = capture(manager);
+    manager.observeUpdate("sess-test", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-2",
+      title: "Reading",
+      kind: "read",
+      _meta: { tool_name: "read_file" },
+    });
+    manager.observeUpdate("sess-test", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-2",
+      rawInput: { file_path: "C:\\ws\\a.txt" },
+    });
+
+    const response = manager.request({
+      sessionId: "sess-test",
+      toolCall: { toolCallId: "tc-2" } as acp.ToolCallUpdate,
+      options: [wireOption({ optionId: "allow_once" })],
+    });
+    const queued = events.find((event) => event.type === "request");
+    expect(queued?.type === "request" ? queued.request.toolCall : undefined).toEqual({
+      toolCallId: "tc-2",
+      title: "Reading",
+      name: "read_file",
+      kind: "read",
+      rawInput: { file_path: "C:\\ws\\a.txt" },
+    });
+
+    manager.answer(pendingId(manager), "allow_once");
+    await response;
+  });
+
+  it("keeps cached details isolated per session", async () => {
+    const manager = new PermissionManager({ timeoutMs: 5000 });
+    const events = capture(manager);
+    manager.observeUpdate("sess-other", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-shared",
+      title: "Other session call",
+      kind: "execute",
+      rawInput: { command: "rm -rf build" },
+      _meta: { tool_name: "bash" },
+    });
+
+    const response = manager.request({
+      sessionId: "sess-test",
+      toolCall: { toolCallId: "tc-shared" } as acp.ToolCallUpdate,
+      options: [wireOption({ optionId: "allow_once" })],
+    });
+    const queued = events.find((event) => event.type === "request");
+    expect(queued?.type === "request" ? queued.request.toolCall : undefined).toEqual({
+      toolCallId: "tc-shared",
+      title: "tc-shared",
+      name: null,
+      kind: "other",
+    });
+
+    manager.answer(pendingId(manager), "allow_once");
+    await response;
+  });
+});
+
 describe("PermissionManager.registerAsHandler", () => {
   it("installs the session/request_permission reverse handler", async () => {
     const host = new RecordingHost();

@@ -133,7 +133,7 @@ const TOOL_STEERS: Readonly<Record<string, string>> = {
   question:
     "Prefer this host question tool: it renders in OpenCode's question dock.",
   subagent:
-    "The subagent runs in the background in OpenCode; its result arrives as a new message only after this turn ends. Do not wait or poll for it - finish your remaining steps and end the turn. `model` is provider/model or provider/model#variant passed as given; `agent` must be a subagent.",
+    "Use this host subagent tool for every subagent spawn while it is advertised; never spawn through Vibe's internal agents namespace. The subagent runs in the background in OpenCode; its result arrives as a new message only after this turn ends. Do not wait or poll for it - finish your remaining steps and end the turn. `model` is provider/model or provider/model#variant passed as given; `agent` must be a subagent.",
 };
 
 export type PermissionHandler = (
@@ -2283,6 +2283,7 @@ export class SessionRegistry {
               cwd: input.cwd,
               ...(input.agentName === undefined ? {} : { agent: input.agentName }),
             },
+            hostTools: live.advertTools.map((tool) => tool.name),
             signal: input.signal ?? new AbortController().signal,
           });
     live.onEvent.current = (event) => {

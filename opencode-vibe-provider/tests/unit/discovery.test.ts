@@ -70,6 +70,24 @@ describe("discoverModels", () => {
     expect(stub.calls.disposed).toBe(3);
   });
 
+  it("forwards environment overrides to every discovery child", async () => {
+    const stub = makeStubCreateAgent({
+      models: ["fake-model-a", "fake-model-b"],
+      thinkingByModel: { "fake-model-a": ["low", "high"], "fake-model-b": ["max"] },
+      defaultThinkingByModel: { "fake-model-a": "high", "fake-model-b": "max" },
+    });
+    const env = { VIBE_ENABLE_SUBAGENTS: "false" };
+    const discovery = await discoverModels({
+      createAgent: stub.createAgent,
+      projectDir: "/tmp/opencode-discovery",
+      env,
+    });
+
+    expect(discovery.kind).toBe("ok");
+    expect(stub.calls.creates).toBe(3);
+    expect(stub.calls.options.map((options) => options.env)).toEqual([env, env, env]);
+  });
+
   it("returns the outdated placeholder below the runtime floor without prompting", async () => {
     const stub = makeStubCreateAgent({ version: "3.1.2" });
     const discovery = await discoverModels({

@@ -374,6 +374,99 @@ describe("provider plugin setup", () => {
     await degradedCleanup();
   });
 
+  it("disables Vibe internal subagents in every child when the host subagent is advertised", async () => {
+    const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
+    dirs.push(sessionDir);
+    writeFileSync(
+      join(sessionDir, "vibe-agent.json"),
+      JSON.stringify({ hostTools: ["subagent"] }),
+      "utf8",
+    );
+    const previous = process.env["VIBE_AGENT_BRIDGE_BINARY"];
+    // A missing bridge binary disables only the bridge; the policy env must
+    // still reach the child so invisible Vibe subagents are not a fallback.
+    process.env["VIBE_AGENT_BRIDGE_BINARY"] = "/missing/node-xyz";
+    try {
+      const stub = makeStubCreateAgent({ chunks: ["ok"] });
+      const { ctx, hooks } = makeContext(sessionDir);
+      let discoveryEnv: Readonly<Record<string, string | undefined>> | undefined;
+      const plugin = createProviderPlugin({
+        settingsPath: join(sessionDir, "vibe-agent.json"),
+        catalogCachePath: join(sessionDir, "catalog.json"),
+        sessionStorePath: join(sessionDir, "sessions.json"),
+        attachmentDir: join(sessionDir, "attachments"),
+        createAgent: stub.createAgent,
+        discover: async (deps) => {
+          discoveryEnv = deps.env;
+          return {
+            kind: "ok",
+            image: true,
+            models: [{ id: "fake-model-a", thinking: ["low"] }],
+          };
+        },
+      });
+      const cleanup = await plugin.setup(ctx as never);
+      if (cleanup === undefined) throw new Error("setup must return a cleanup");
+      try {
+        await waitFor(() => expect(stub.calls.creates).toBe(1));
+        expect(discoveryEnv).toEqual({ VIBE_ENABLE_SUBAGENTS: "false" });
+        expect(stub.calls.options[0]?.env).toEqual({ VIBE_ENABLE_SUBAGENTS: "false" });
+
+        // Ephemeral model calls take the same child environment.
+        const sdkHook = hooks.find((hook) => hook.name === "sdk");
+        const sdkEvent: {
+          package: string;
+          sdk?: { languageModel: (id: string) => unknown };
+        } = { package: "opencode-vibe-provider" };
+        await (sdkHook?.callback as (event: unknown) => unknown)(sdkEvent);
+        const model = sdkEvent.sdk?.languageModel("fake-model-a") as VibeLanguageModel;
+        const result = await model.doGenerate({
+          prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+        });
+        expect(result.content).toEqual([{ type: "text", text: "ok" }]);
+        expect(stub.calls.creates).toBe(2);
+        expect(stub.calls.options[1]?.env).toEqual({ VIBE_ENABLE_SUBAGENTS: "false" });
+      } finally {
+        await cleanup();
+      }
+    } finally {
+      if (previous === undefined) delete process.env["VIBE_AGENT_BRIDGE_BINARY"];
+      else process.env["VIBE_AGENT_BRIDGE_BINARY"] = previous;
+    }
+  });
+
+  it("leaves Vibe subagents enabled when the host subagent is not advertised", async () => {
+    const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
+    dirs.push(sessionDir);
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const { ctx } = makeContext(sessionDir);
+    let discoveryEnv: Readonly<Record<string, string | undefined>> | undefined;
+    const plugin = createProviderPlugin({
+      settingsPath: join(sessionDir, "vibe-agent.json"),
+      catalogCachePath: join(sessionDir, "catalog.json"),
+      sessionStorePath: join(sessionDir, "sessions.json"),
+      attachmentDir: join(sessionDir, "attachments"),
+      createAgent: stub.createAgent,
+      discover: async (deps) => {
+        discoveryEnv = deps.env;
+        return {
+          kind: "ok",
+          image: true,
+          models: [{ id: "fake-model-a", thinking: ["low"] }],
+        };
+      },
+    });
+    const cleanup = await plugin.setup(ctx as never);
+    if (cleanup === undefined) throw new Error("setup must return a cleanup");
+    try {
+      await waitFor(() => expect(stub.calls.creates).toBe(1));
+      expect(discoveryEnv).toBeUndefined();
+      expect(stub.calls.options[0]?.env).toBeUndefined();
+    } finally {
+      await cleanup();
+    }
+  });
+
   it("clamps a configured thinking default with the same policy as live turns", async () => {
     const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
     dirs.push(sessionDir);

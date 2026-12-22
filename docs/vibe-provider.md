@@ -182,11 +182,16 @@ either streams the install/upgrade command as the reply and spawns nothing.
    and published on the provider RPC (`rpc.opencode-vibe-provider.cost`);
    a bounded log file and deduped notices (`pending`/`notice`) carry
    diagnostics to stderr, `opencode-vibe-provider.log` in the host log
-   directory, and RPC surfaces. Vibe
-   permission requests follow strict bridge rules: mapped kinds
-   (`read`, `edit` family, `execute`) assert
-   through OpenCode with `save: []` and one-time-only answers; anything else
-   is denied without asking. Deleted OpenCode sessions dispose their Vibe
+   directory, and RPC surfaces. Vibe permission requests follow strict bridge
+   rules: the facade enriches a sparse request (vibe 3.2.7 main-session calls
+   carry only `toolCallId`) from cached `session/update` tool-call details,
+   including `_meta.tool_name`. Known tool names map first with structured raw
+   input fields (`file_path`/`filePath`, `command`, `url`, `pattern`, `query`,
+   `name`); unknown tools fall back to the kind table, and a structured
+   http(s) `url` maps to `webfetch`. File paths outside the session cwd assert
+   `external_directory` for the parent-directory glob before the action.
+   Every assert uses `save: []` and one-time-only answers; anything else is
+   denied without asking. Deleted OpenCode sessions dispose their Vibe
    session immediately.
 
 ## Limitations (vs. the reference provider)
@@ -223,7 +228,17 @@ either streams the install/upgrade command as the reply and spawns nothing.
   stream with a non-provider-executed tool-call; OpenCode executes the
   native tool and the continuation request resolves the park (one park
   per turn; a policy `ask` on a bridged tool is rejected with the policy
-  fix named, since nobody can answer it inside Vibe's MCP bound).
+  fix named, since nobody can answer it inside Vibe's MCP bound). Vibe's own
+  gate ask before calling a bridged host tool (`mcp_opencode_host.<tool>`) is
+  allowed when `<tool>` was advertised to the session; OpenCode runs the real
+  host tool afterwards under its own permission checks. When `subagent` is in
+  the allowlist, every spawned `vibe-acp` child also gets
+  `VIBE_ENABLE_SUBAGENTS=false`. That environment layer outranks user and
+  project Vibe config and removes Vibe's internal `agents.*` tools (including
+  `agents.spawn`, which is never sent through the ACP permission bridge), so
+  the bridged `mcp_opencode_host.subagent` is the only delegation path. The
+  override still applies when the bridge cannot start, preventing an invisible
+  internal fallback; standalone Vibe CLI use is unaffected.
   Background subagent results arrive as wakes (committed ids persisted,
   replays refused); a message typed mid-turn steers (cancels) the live
   turn - a steer withdrawn from the inbox before the turn is accepted
@@ -329,8 +344,9 @@ either streams the install/upgrade command as the reply and spawns nothing.
   OpenCode's `ctx.skill.transform` during activation (nothing is written to
   user skill folders). The skill tells Vibe which bridged
   `mcp_opencode_host` tools to prefer (`todowrite`, `skill`, `question` when
-  bridged, `subagent`) and how to delegate with `subagent` (background
-  execution, no polling, exact `provider/model` or
+  bridged, `subagent`) and how to delegate with `subagent` (host-native
+  spawning only while advertised, never Vibe's internal agents namespace,
+  background execution, no polling, exact `provider/model` or
   `provider/model#variant`). When the host skill registry API is absent,
   activation continues and one `skill.disabled` notice is logged.
 - **Settings live in `vibe-agent.json`** (global OpenCode config dir:
