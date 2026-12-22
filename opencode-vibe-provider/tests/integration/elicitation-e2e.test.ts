@@ -23,6 +23,8 @@ import {
   waitFor,
   workspacePort,
   ptyText,
+  trackSpawnError,
+  withServeTail,
   type ServeHandle,
   type Workspace,
   workspaceEnv,
@@ -42,6 +44,9 @@ afterEach(async () => {
 });
 
 const hasBinary = existsSync(OPENCODE_BIN);
+// The interactive tests drive the TUI through POSIX script(1); Windows
+// tests skip them rather than implementing a ConPTY backend.
+const hasPty = process.platform !== "win32";
 
 function probeSource(): string {
   return [
@@ -148,9 +153,13 @@ async function bootE2E(
       );
       return { serve, probeLog };
     } catch (error) {
+      const failure = withServeTail(
+        new Error(`bootE2E attempt ${attempt + 1}: ${error instanceof Error ? error.message : String(error)}`),
+        serve,
+      );
       await stopServe(serve);
       serves.splice(serves.indexOf(serve), 1);
-      if (attempt === 1) throw error;
+      if (attempt === 1) throw failure;
     }
   }
   throw new Error("unreachable boot state");
@@ -299,7 +308,7 @@ describe("Vibe elicitation end-to-end on a real serve (fake agent)", () => {
     300_000,
   );
 
-  (hasBinary ? it : it.skip)(
+  (hasBinary && hasPty ? it : it.skip)(
     "interactive embedded TUI: loopback form appears live mid-turn and Enter answers it",
     async () => {
       const workspace = createWorkspace("elicitation-e2e-tui-");
@@ -348,10 +357,15 @@ describe("Vibe elicitation end-to-end on a real serve (fake agent)", () => {
       });
       child.stdout?.on("data", () => undefined);
       child.stderr?.on("data", () => undefined);
+      const childError = trackSpawnError(child);
       const pause = async (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       try {
         await waitFor(
-          () => ptyText(ptyPath).includes("commands"),
+          () => {
+            const failed = childError();
+            if (failed !== undefined) throw failed;
+            return ptyText(ptyPath).includes("commands");
+          },
           60_000,
           "embedded TUI rendering its prompt",
         );
@@ -383,7 +397,7 @@ describe("Vibe elicitation end-to-end on a real serve (fake agent)", () => {
     300_000,
   );
 
-  (hasBinary ? it : it.skip)(
+  (hasBinary && hasPty ? it : it.skip)(
     "bridged native question fallback: dock renders live on a plain serve and Enter resumes the turn",
     async () => {
       const workspace = createWorkspace("elicitation-e2e-bridge-");
@@ -402,7 +416,10 @@ describe("Vibe elicitation end-to-end on a real serve (fake agent)", () => {
       const sessionID = await createSession(serve.url);
 
       const ptyPath = join(workspace.root, "tui-bridge.typescript");
-      const spawnTui = (): ChildProcess => {
+      const spawnTui = (): {
+        readonly child: ChildProcess;
+        readonly error: () => Error | undefined;
+      } => {
         const spawned: ChildProcess = spawn(
           "script",
           ["-qec", `${OPENCODE_BIN} --server ${serve.url} --session ${sessionID}`, ptyPath],
@@ -419,18 +436,23 @@ describe("Vibe elicitation end-to-end on a real serve (fake agent)", () => {
         );
         spawned.stdout?.on("data", () => undefined);
         spawned.stderr?.on("data", () => undefined);
-        return spawned;
+        return { child: spawned, error: trackSpawnError(spawned) };
       };
       const stopTui = async (tui: ChildProcess): Promise<void> => {
         tui.kill("SIGTERM");
         await new Promise((resolve) => setTimeout(resolve, 2_000));
         if (tui.exitCode === null && tui.signalCode === null) tui.kill("SIGKILL");
       };
-      let child = spawnTui();
+      let tui = spawnTui();
+      let child = tui.child;
       try {
         try {
           await waitFor(
-            () => ptyText(ptyPath).includes("elicitation-e2e"),
+            () => {
+              const failed = tui.error();
+              if (failed !== undefined) throw failed;
+              return ptyText(ptyPath).includes("elicitation-e2e");
+            },
             60_000,
             "TUI rendering the session before the prompt",
           );
@@ -442,11 +464,16 @@ describe("Vibe elicitation end-to-end on a real serve (fake agent)", () => {
           // The prompt is still sent only after a render is observed, so
           // no assertion is weakened - the wait is simply retried with a
           // fresh client instead of failing on a wedged first attach.
-          await stopTui(child);
-          child = spawnTui();
+          await stopTui(tui.child);
+          tui = spawnTui();
+          child = tui.child;
           try {
             await waitFor(
-              () => ptyText(ptyPath).includes("elicitation-e2e"),
+              () => {
+                const failed = tui.error();
+                if (failed !== undefined) throw failed;
+                return ptyText(ptyPath).includes("elicitation-e2e");
+              },
               60_000,
               "TUI rendering the session before the prompt after one restart",
             );
@@ -457,6 +484,8 @@ describe("Vibe elicitation end-to-end on a real serve (fake agent)", () => {
         await promptSession(serve.url, sessionID);
         await waitFor(
           () => {
+            const failed = tui.error();
+            if (failed !== undefined) throw failed;
             const text = ptyText(ptyPath);
             return text.includes("Which format?") && text.includes("1. JSON");
           },

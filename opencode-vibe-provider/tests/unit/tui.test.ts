@@ -7,6 +7,8 @@ import {
   OUTDATED_MODEL,
   OUTDATED_TEXT,
   NOT_INSTALLED_MODEL,
+  type Discovery,
+  type DiscoveryDeps,
 } from "../../src/discovery.js";
 import { createTuiPlugin, TOAST_TITLE, TUI_PLUGIN_ID } from "../../src/tui.js";
 
@@ -22,6 +24,7 @@ afterEach(() => {
 
 function makeContext(over: {
   readonly options?: unknown;
+  readonly configGet?: unknown;
   readonly rpc?: {
     readonly pending?: unknown;
     readonly on?: unknown;
@@ -40,13 +43,28 @@ function makeContext(over: {
     pending,
     events: { on: over.rpc?.on ?? on },
   }));
+  const client: Record<string, unknown> = { rpc };
+  if (over.configGet !== undefined) client["config"] = { get: over.configGet };
   const ctx = {
     options: over.options ?? {},
     location: { directory: dir },
-    client: { rpc },
+    client,
     ui: { toast: { show: (options: Record<string, unknown>) => toasts.push(options) } },
   };
   return { ctx, toasts, handlers, unsubscribe, rpc, pending, on };
+}
+
+async function waitFor(check: () => void, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      check();
+      return;
+    } catch (error) {
+      if (Date.now() >= deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
 }
 
 const healthyDiscovery = async () => ({
@@ -69,8 +87,8 @@ describe("TUI entrypoint toast notifications", () => {
       discover: healthyDiscovery,
     });
     const cleanup = await plugin.setup(ctx as never);
+    await waitFor(() => expect(pending).toHaveBeenCalled());
     expect(toasts).toEqual([]);
-    expect(pending).toHaveBeenCalled();
     await cleanup?.();
   });
 
@@ -86,7 +104,7 @@ describe("TUI entrypoint toast notifications", () => {
       }),
     });
     const cleanup = await plugin.setup(ctx as never);
-    expect(toasts).toHaveLength(1);
+    await waitFor(() => expect(toasts).toHaveLength(1));
     expect(toasts[0]).toMatchObject({ title: "Vibe Agent", variant: "error" });
     expect(String(toasts[0]?.["message"])).toContain("uv tool install mistral-vibe");
     expect(String(toasts[0]?.["message"])).toContain("vibe --setup");
@@ -105,7 +123,7 @@ describe("TUI entrypoint toast notifications", () => {
       }),
     });
     const cleanup = await plugin.setup(ctx as never);
-    expect(toasts).toHaveLength(1);
+    await waitFor(() => expect(toasts).toHaveLength(1));
     expect(toasts[0]).toMatchObject({ title: "Vibe Agent", variant: "warning" });
     expect(String(toasts[0]?.["message"])).toContain("uv tool upgrade mistral-vibe");
     await cleanup?.();
@@ -125,7 +143,7 @@ describe("TUI entrypoint toast notifications", () => {
       discover: healthyDiscovery,
     });
     const cleanup = await plugin.setup(ctx as never);
-    expect(toasts).toHaveLength(1);
+    await waitFor(() => expect(toasts).toHaveLength(1));
     expect(toasts[0]).toMatchObject({ title: "Vibe Agent", variant: "warning" });
     const message = String(toasts[0]?.["message"]);
     expect(message).toContain("vibe-agent.json");
@@ -164,7 +182,11 @@ describe("TUI entrypoint toast notifications", () => {
     });
     const cleanup = await plugin.setup(ctx as never);
     // One startup warning toast, then each distinct server warning once.
-    expect(toasts).toHaveLength(3);
+    await waitFor(() => {
+      expect(pending).toHaveBeenCalled();
+      expect(handlers).toHaveLength(1);
+      expect(toasts).toHaveLength(3);
+    });
     expect(toasts[0]).toMatchObject({ title: "Vibe Agent", variant: "warning" });
     expect(String(toasts[0]?.["message"])).toContain("bogusKey");
     expect(toasts[1]?.["message"]).toContain("allowance spent");
@@ -194,5 +216,82 @@ describe("TUI entrypoint toast notifications", () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1);
     handlers[0]?.({ data: { level: "warning", message: "After cleanup." } });
     expect(toasts).toHaveLength(4);
+  });
+
+  it("reads plugin options from the TUI config API when ctx.options is empty", async () => {
+    const fakeBinary = join(dir, "fake-vibe-acp");
+    writeFileSync(fakeBinary, "#!/bin/sh\n", "utf8");
+    const configGet = vi.fn(async () => [
+      {
+        type: "document",
+        path: join(dir, "opencode.json"),
+        info: {
+          plugins: [
+            {
+              package: "opencode-vibe-provider",
+              options: {
+                binary: fakeBinary,
+                args: ["--scenario", "stream"],
+                minVersion: null,
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    const discover = vi.fn(async (_deps: DiscoveryDeps) => healthyDiscovery());
+    const { ctx, toasts } = makeContext({ options: {}, configGet });
+    const plugin = createTuiPlugin({
+      settingsPath: join(dir, "vibe-agent.json"),
+      catalogCachePath: join(dir, "catalog.json"),
+      discover,
+    });
+    const cleanup = await plugin.setup(ctx as never);
+    await waitFor(() => expect(discover).toHaveBeenCalled());
+    expect(configGet).toHaveBeenCalledWith({ location: { directory: dir } });
+    const calledWith = discover.mock.calls[0]?.[0];
+    expect(calledWith?.executablePath).toBe(fakeBinary);
+    expect(calledWith?.agentArgs).toEqual(["--scenario", "stream"]);
+    expect(calledWith?.minVersion).toBeNull();
+    expect(calledWith?.cacheKey).toBe(fakeBinary);
+    expect(toasts).toEqual([]);
+    await cleanup?.();
+  });
+
+  it("does not block setup() completion on slow discovery", async () => {
+    let resolveDiscovery!: (discovery: Discovery) => void;
+    const discover = vi.fn(
+      (_deps: DiscoveryDeps) =>
+        new Promise<Discovery>((resolve) => {
+          resolveDiscovery = resolve;
+        }),
+    );
+    const { ctx, toasts } = makeContext({ options: {} });
+    const plugin = createTuiPlugin({
+      settingsPath: join(dir, "vibe-agent.json"),
+      catalogCachePath: join(dir, "catalog.json"),
+      discover,
+    });
+    const timeout = Symbol("timeout");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<typeof timeout>((resolve) => {
+      timer = setTimeout(() => resolve(timeout), 1_000);
+    });
+    const result = await Promise.race([
+      plugin.setup(ctx as never),
+      timeoutPromise,
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+    expect(result).not.toBe(timeout);
+    if (result === timeout) throw new Error("setup blocked on discovery");
+    await waitFor(() => expect(discover).toHaveBeenCalledTimes(1));
+    await result?.();
+    resolveDiscovery({
+      kind: "placeholder",
+      modelId: NOT_INSTALLED_MODEL,
+      text: NOT_INSTALLED_TEXT,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(toasts).toEqual([]);
   });
 });

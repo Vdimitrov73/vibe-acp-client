@@ -20,7 +20,9 @@ import {
   runPtyTui,
   startServe,
   stopServe,
+  trackSpawnError,
   waitFor,
+  withServeTail,
   workspacePort,
   type ServeHandle,
   type Workspace,
@@ -50,6 +52,9 @@ afterEach(async () => {
 });
 
 const hasBinary = existsSync(OPENCODE_BIN);
+// The TUI tests drive OpenCode through POSIX script(1)/timeout; Windows
+// skips them rather than implementing a ConPTY backend.
+const hasPty = process.platform !== "win32";
 
 function probeSource(): string {
   return [
@@ -145,9 +150,13 @@ async function bootServe(
       );
       return { serve, probeLog };
     } catch (error) {
+      const failure = withServeTail(
+        new Error(`bootServe attempt ${attempt + 1}: ${error instanceof Error ? error.message : String(error)}`),
+        serve,
+      );
       await stopServe(serve);
       serves.splice(serves.indexOf(serve), 1);
-      if (attempt === 1) throw error;
+      if (attempt === 1) throw failure;
     }
   }
   throw new Error("unreachable boot state");
@@ -251,7 +260,7 @@ describe("native session.form on a real opencode serve", () => {
     240_000,
   );
 
-  (hasBinary ? it : it.skip)(
+  (hasBinary && hasPty ? it : it.skip)(
     "documents the upstream live-push gap: a plugin-created form is broadcast (unscoped) but not rendered live by the attached TUI",
     async () => {
       const workspace = createWorkspace("form-visibility-tui-");
@@ -295,7 +304,7 @@ describe("native session.form on a real opencode serve", () => {
     240_000,
   );
 
-  (hasBinary ? it : it.skip)(
+  (hasBinary && hasPty ? it : it.skip)(
     "the real TUI renders a form that already existed when it attaches",
     async () => {
       const workspace = createWorkspace("form-visibility-tui-pre-");
@@ -319,7 +328,7 @@ describe("native session.form on a real opencode serve", () => {
     240_000,
   );
 
-  (hasBinary ? it : it.skip)(
+  (hasBinary && hasPty ? it : it.skip)(
     "the real TUI renders a form created via HTTP while it is attached",
     async () => {
       const workspace = createWorkspace("form-visibility-tui-http-");
@@ -410,7 +419,7 @@ describe("native session.form on a real opencode serve", () => {
     240_000,
   );
 
-  (hasBinary ? it : it.skip)(
+  (hasBinary && hasPty ? it : it.skip)(
     "interactive TUI: answering a hydrated pending form by keystrokes resolves it",
     async () => {
       const workspace = createWorkspace("form-visibility-tui-keys-");
@@ -435,6 +444,7 @@ describe("native session.form on a real opencode serve", () => {
       });
       child.stdout?.on("data", () => undefined);
       child.stderr?.on("data", () => undefined);
+      const childError = trackSpawnError(child);
       const answered = () =>
         readProbe(probeLog).some(
           (record) => record.ev === "form_state" && record.state?.status === "answered",
@@ -442,6 +452,8 @@ describe("native session.form on a real opencode serve", () => {
       try {
         await waitFor(
           () => {
+            const failed = childError();
+            if (failed !== undefined) throw failed;
             const text = ptyText(ptyPath);
             return (
               text.includes("Which format?") &&
@@ -473,7 +485,7 @@ describe("native session.form on a real opencode serve", () => {
     300_000,
   );
 
-  (hasBinary ? it : it.skip)(
+  (hasBinary && hasPty ? it : it.skip)(
     "session switch away and back: pending form re-renders on reconnect and Enter answers it",
     async () => {
       const workspace = createWorkspace("form-visibility-tui-switch-");
@@ -498,7 +510,10 @@ describe("native session.form on a real opencode serve", () => {
       const sessionB = otherBody.data?.id ?? otherBody.id;
       expect(typeof sessionB).toBe("string");
 
-      const spawnTui = (sessionID: string, ptyPath: string): ChildProcess => {
+      const spawnTui = (
+        sessionID: string,
+        ptyPath: string,
+      ): { readonly child: ChildProcess; readonly error: () => Error | undefined } => {
         const child: ChildProcess = spawn(
           "script",
           ["-qec", `${OPENCODE_BIN} --server ${serve.url} --session ${sessionID}`, ptyPath],
@@ -515,12 +530,16 @@ describe("native session.form on a real opencode serve", () => {
         );
         child.stdout?.on("data", () => undefined);
         child.stderr?.on("data", () => undefined);
-        return child;
+        return { child, error: trackSpawnError(child) };
       };
       const stopTui = async (child: ChildProcess): Promise<void> => {
         child.kill("SIGTERM");
         await new Promise((resolve) => setTimeout(resolve, 2_000));
         if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      };
+      const checkSpawn = (failure: () => Error | undefined): void => {
+        const failed = failure();
+        if (failed !== undefined) throw failed;
       };
       const dockVisible = (ptyPath: string): boolean => {
         const text = ptyText(ptyPath);
@@ -536,36 +555,53 @@ describe("native session.form on a real opencode serve", () => {
       const ptyA1 = join(workspace.root, "tui-switch-a1.typescript");
       const tuiA1 = spawnTui(sessionA, ptyA1);
       try {
-        await waitFor(() => dockVisible(ptyA1), 60_000, "dock rendering on session A");
+        await waitFor(
+          () => {
+            checkSpawn(tuiA1.error);
+            return dockVisible(ptyA1);
+          },
+          60_000,
+          "dock rendering on session A",
+        );
       } finally {
-        await stopTui(tuiA1);
+        await stopTui(tuiA1.child);
       }
 
       const ptyB = join(workspace.root, "tui-switch-b.typescript");
       const tuiB = spawnTui(sessionB!, ptyB);
       try {
         await waitFor(
-          () => ptyText(ptyB).includes("other-session"),
+          () => {
+            checkSpawn(tuiB.error);
+            return ptyText(ptyB).includes("other-session");
+          },
           60_000,
           "TUI rendering the other session",
         );
         expect(ptyText(ptyB)).not.toContain("Which format?");
       } finally {
-        await stopTui(tuiB);
+        await stopTui(tuiB.child);
       }
 
       const ptyA2 = join(workspace.root, "tui-switch-a2.typescript");
       const tuiA2 = spawnTui(sessionA, ptyA2);
       try {
-        await waitFor(() => dockVisible(ptyA2), 60_000, "dock re-rendering back on session A");
-        tuiA2.stdin?.write("\r");
+        await waitFor(
+          () => {
+            checkSpawn(tuiA2.error);
+            return dockVisible(ptyA2);
+          },
+          60_000,
+          "dock re-rendering back on session A",
+        );
+        tuiA2.child.stdin?.write("\r");
         await waitFor(() => answered(), 30_000, "form answered after switching back");
         const answerRecord = readProbe(probeLog).find(
           (record) => record.ev === "form_state" && record.state?.status === "answered",
         );
         expect(JSON.stringify(answerRecord?.state?.answer)).toContain("json");
       } finally {
-        await stopTui(tuiA2);
+        await stopTui(tuiA2.child);
       }
     },
     300_000,

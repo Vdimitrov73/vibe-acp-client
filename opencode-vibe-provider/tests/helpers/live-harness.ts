@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import {
   accessSync,
+  appendFileSync,
   constants,
   existsSync,
   mkdirSync,
@@ -27,7 +28,7 @@ import {
   rmSync,
   statSync,
 } from "node:fs";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Repo root (this file lives in opencode-vibe-provider/tests/helpers). */
@@ -39,29 +40,82 @@ export const REPO_ROOT = resolve(
 );
 export const PROVIDER_DIR = join(REPO_ROOT, "opencode-vibe-provider");
 
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function npmOpenCodeSibling(shimPath: string): string | undefined {
+  const sibling = join(
+    dirname(shimPath),
+    "node_modules",
+    "@opencode",
+    "cli",
+    "bin",
+    "opencode.exe",
+  );
+  return isFile(sibling) ? sibling : undefined;
+}
+
+function resolveWindowsConfiguredBinary(candidate: string): string {
+  if (process.platform !== "win32") return candidate;
+  const extension = extname(candidate).toLowerCase();
+  const isShim =
+    extension === "" ||
+    extension === ".ps1" ||
+    extension === ".cmd" ||
+    extension === ".bat";
+  if (!isShim) return candidate;
+  const sibling = npmOpenCodeSibling(candidate);
+  if (sibling !== undefined) return sibling;
+  throw new Error(
+    `OPENCODE_TEST_BIN resolves to Windows shell shim "${candidate}", which Node cannot spawn with shell:false. ` +
+      `Point OPENCODE_TEST_BIN at the native executable instead ` +
+      `(npm install location: "${join(
+        dirname(candidate),
+        "node_modules",
+        "@opencode",
+        "cli",
+        "bin",
+        "opencode.exe",
+      )}").`,
+  );
+}
+
 function findOpencodeOnPath(): string | undefined {
   const pathValue = process.env["PATH"] ?? process.env["Path"] ?? "";
-  const extensions =
-    process.platform === "win32"
-      ? (process.env["PATHEXT"] ?? ".EXE;.CMD;.BAT;.COM")
-          .split(";")
-          .filter((entry) => entry.length > 0)
-      : [""];
   for (const directory of pathValue.split(delimiter)) {
     if (directory.length === 0) continue;
     const base = join(directory, "opencode");
-    const candidates =
-      process.platform === "win32"
-        ? [base, ...extensions.map((extension) => `${base}${extension}`)]
-        : [base];
-    for (const candidate of candidates) {
+    if (process.platform !== "win32") {
       try {
-        if (!statSync(candidate).isFile()) continue;
-        if (process.platform !== "win32") accessSync(candidate, constants.X_OK);
-        return candidate;
+        if (!statSync(base).isFile()) continue;
+        accessSync(base, constants.X_OK);
+        return base;
       } catch {
-        // Not this candidate.
+        continue;
       }
+    }
+    // On Windows prefer the native .exe; never return the extensionless
+    // POSIX shell shim npm also writes next to opencode.cmd/opencode.ps1.
+    const exe = `${base}.exe`;
+    if (isFile(exe)) return exe;
+    const extensions = (process.env["PATHEXT"] ?? ".EXE;.CMD;.BAT;.COM")
+      .split(";")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0)
+      .filter((entry) => {
+        const lower = entry.toLowerCase();
+        return lower !== ".exe" && lower !== ".ps1";
+      });
+    for (const extension of extensions) {
+      const shim = `${base}${extension}`;
+      if (!isFile(shim)) continue;
+      const sibling = npmOpenCodeSibling(shim);
+      if (sibling !== undefined) return sibling;
     }
   }
   return undefined;
@@ -70,7 +124,7 @@ function findOpencodeOnPath(): string | undefined {
 const CONFIGURED_OPENCODE = process.env["OPENCODE_TEST_BIN"]?.trim();
 export const OPENCODE_BIN =
   CONFIGURED_OPENCODE !== undefined && CONFIGURED_OPENCODE.length > 0
-    ? CONFIGURED_OPENCODE
+    ? resolveWindowsConfiguredBinary(CONFIGURED_OPENCODE)
     : findOpencodeOnPath() ?? "opencode";
 export const TMP_ROOT = tmpdir();
 /** Fixed test server password: Basic auth `opencode:<password>`. */
@@ -79,6 +133,7 @@ export const SERVER_PASSWORD = "w7-test-pw";
 export interface Workspace {
   readonly root: string;
   readonly project: string;
+  readonly home: string;
   readonly config: string;
   readonly data: string;
   readonly cache: string;
@@ -106,6 +161,7 @@ export function createWorkspace(name: string): Workspace {
   const workspace: Workspace = {
     root,
     project: join(root, "proj"),
+    home: join(root, "home"),
     config: join(root, "cfg"),
     data: join(root, "data"),
     cache: join(root, "cache"),
@@ -114,6 +170,9 @@ export function createWorkspace(name: string): Workspace {
   };
   for (const dir of [
     workspace.project,
+    workspace.home,
+    join(workspace.home, "AppData", "Roaming"),
+    join(workspace.home, "AppData", "Local"),
     workspace.config,
     workspace.data,
     workspace.cache,
@@ -146,8 +205,12 @@ export function workspaceEnv(
     OPENCODE_BIN === "opencode"
       ? basePath
       : `${dirname(OPENCODE_BIN)}${delimiter}${basePath}`;
-  return {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
+    HOME: workspace.home,
+    USERPROFILE: workspace.home,
+    APPDATA: join(workspace.home, "AppData", "Roaming"),
+    LOCALAPPDATA: join(workspace.home, "AppData", "Local"),
     OPENCODE_CONFIG_DIR: workspace.config,
     OPENCODE_DB: workspace.database,
     XDG_DATA_HOME: workspace.data,
@@ -163,6 +226,10 @@ export function workspaceEnv(
     PATH: pathWithOpencode,
     ...extra,
   };
+  delete env["OPENCODE_SESSION_ID"];
+  delete env["OPENCODE"];
+  delete env["OPENCODE_TERMINAL"];
+  return env;
 }
 
 /** Basic auth for `@opencode/client` (raw curl gets 401, as in research/rpc.md). */
@@ -320,6 +387,42 @@ export function ptyText(path: string): string {
   return text.replace(/[ \t]+/g, " ");
 }
 
+function tailOf(text: string, maxChars = 2_000): string {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return "(no serve output)";
+  if (trimmed.length <= maxChars) return trimmed;
+  return `...[truncated]\n${trimmed.slice(-maxChars)}`;
+}
+
+/** Last bytes of a serve child's log/output, capped for concise failures. */
+export function serveLogTail(serve: ServeHandle, maxChars = 2_000): string {
+  let text = "";
+  try {
+    if (existsSync(serve.logPath)) text = readFileSync(serve.logPath, "utf8");
+  } catch {
+    // Fall back to the in-memory capture below.
+  }
+  if (text.trim().length === 0) text = serve.output();
+  return tailOf(text, maxChars);
+}
+
+export function withServeTail(error: unknown, serve: ServeHandle): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  return new Error(
+    `${message}\n--- serve output tail ---\n${serveLogTail(serve)}`,
+    error instanceof Error ? { cause: error } : undefined,
+  );
+}
+
+/** Tracks an asynchronous child `error` event without leaving it unhandled. */
+export function trackSpawnError(child: ChildProcess): () => Error | undefined {
+  let failure: Error | undefined;
+  child.once("error", (error) => {
+    failure = error;
+  });
+  return () => failure;
+}
+
 /** Starts `opencode serve --port N` and waits for the listener to answer. */
 export async function startServe(
   workspace: Workspace,
@@ -328,6 +431,11 @@ export async function startServe(
   options: { readonly password?: boolean; readonly service?: boolean } = {},
 ): Promise<ServeHandle> {
   const logPath = join(workspace.root, `serve-${port}.log`);
+  try {
+    rmSync(logPath, { force: true });
+  } catch {
+    // Best effort: the log is diagnostic only.
+  }
   const fullEnv = workspaceEnv(workspace, env);
   const child = spawn(
     OPENCODE_BIN,
@@ -347,18 +455,40 @@ export async function startServe(
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
+  let spawnError: Error | undefined;
+  child.once("error", (error) => {
+    spawnError = error;
+  });
   let output = "";
+  const appendOutput = (text: string): void => {
+    output += text;
+    try {
+      appendFileSync(logPath, text);
+    } catch {
+      // The in-memory capture still carries diagnostics.
+    }
+  };
   child.stdout?.on("data", (chunk: Buffer) => {
-    output += chunk.toString("utf8");
+    appendOutput(chunk.toString("utf8"));
   });
   child.stderr?.on("data", (chunk: Buffer) => {
-    output += chunk.toString("utf8");
+    appendOutput(chunk.toString("utf8"));
   });
 
   const url = `http://127.0.0.1:${port}`;
+  const failSpawn = (): never => {
+    child.kill("SIGKILL");
+    const detail = spawnError?.message ?? "unknown spawn error";
+    throw new Error(
+      `failed to spawn ${OPENCODE_BIN} serve on port ${port}: ${detail}\n` +
+        `--- serve output tail ---\n${tailOf(output)}`,
+      spawnError === undefined ? undefined : { cause: spawnError },
+    );
+  };
   const deadline = Date.now() + 60_000;
   let lastError = "no attempt";
   while (Date.now() < deadline) {
+    if (spawnError !== undefined) failSpawn();
     try {
       // 401 is a healthy answer: the listener exists and auth is enforced.
       const response = await fetch(`${url}/api/plugin`);
@@ -368,12 +498,15 @@ export async function startServe(
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
     }
+    if (spawnError !== undefined) failSpawn();
     await new Promise<void>((resume) => {
       setTimeout(resume, 250);
     });
   }
   child.kill("SIGKILL");
-  throw new Error(`serve did not answer on ${url}: ${lastError}\n${output}`);
+  throw new Error(
+    `serve did not answer on ${url}: ${lastError}\n--- serve output tail ---\n${tailOf(output)}`,
+  );
 }
 
 /** SIGTERM, bounded wait, then SIGKILL; never leaves an orphan. */
@@ -424,6 +557,9 @@ export async function runPtyTui(
     readonly timeoutSeconds?: number;
   },
 ): Promise<CommandResult> {
+  if (process.platform === "win32") {
+    throw new Error("runPtyTui requires POSIX script(1)/timeout and is unsupported on win32");
+  }
   const command = `${OPENCODE_BIN} --server ${serverUrl} --session ${sessionId}`;
   return runCommand(
     "timeout",

@@ -186,6 +186,86 @@ function dataSubscriptionOf(
   }
 }
 
+const PROVIDER_PACKAGE_NAME = "opencode-vibe-provider";
+
+function isProviderPackageSpec(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const spec = value.trim().replace(/[\\/]+$/, "");
+  if (spec.length === 0) return false;
+  if (spec === PROVIDER_PACKAGE_NAME) return true;
+  const pathPart = spec.includes("::path:")
+    ? spec.slice(spec.lastIndexOf("::path:") + "::path:".length)
+    : spec;
+  const segments = pathPart.split(/[\\/]/).filter((segment) => segment.length > 0);
+  return segments[segments.length - 1] === PROVIDER_PACKAGE_NAME;
+}
+
+function optionsFromConfigEntries(entries: unknown): Record<string, unknown> | undefined {
+  if (!Array.isArray(entries)) return undefined;
+  let merged: Record<string, unknown> | undefined;
+  for (const entry of entries) {
+    if (!isRecord(entry)) continue;
+    const info = isRecord(entry["info"]) ? entry["info"] : undefined;
+    const plugins = info?.["plugins"];
+    if (!Array.isArray(plugins)) continue;
+    for (const plugin of plugins) {
+      if (!isRecord(plugin) || !isProviderPackageSpec(plugin["package"])) continue;
+      const options = plugin["options"];
+      if (!isRecord(options)) continue;
+      merged = { ...(merged ?? {}), ...options };
+    }
+  }
+  return merged;
+}
+
+/**
+ * OpenCode 2.x currently drops project-config plugin options before invoking
+ * a TUI plugin's setup (context.options is {}), while the server plugin gets
+ * them. When the direct context options are empty, read the resolved config
+ * documents from the TUI client API and extract this package's options.
+ */
+async function pluginOptionsOf(
+  ctx: TuiContextLike,
+  projectDir: string,
+): Promise<Record<string, unknown>> {
+  const direct = isRecord(ctx.options) ? ctx.options : {};
+  if (Object.keys(direct).length > 0) return direct;
+
+  const client = isRecord(ctx.client) ? ctx.client : undefined;
+  const config = client !== undefined && isRecord(client["config"]) ? client["config"] : undefined;
+  const get = config?.["get"];
+  if (typeof get === "function") {
+    try {
+      const input =
+        projectDir.length > 0 ? { location: { directory: projectDir } } : undefined;
+      const entries = await (get as (input?: unknown) => unknown).call(config, input);
+      const found = optionsFromConfigEntries(entries);
+      if (found !== undefined) return found;
+    } catch {
+      // Fall back to the TUI data cache or no options.
+    }
+  }
+
+  const data = isRecord(ctx.data) ? ctx.data : undefined;
+  const location = data !== undefined && isRecord(data["location"]) ? data["location"] : undefined;
+  const cachedConfig =
+    location !== undefined && isRecord(location["config"]) ? location["config"] : undefined;
+  const list = cachedConfig?.["list"];
+  if (typeof list === "function") {
+    try {
+      const entries = (list as (location?: unknown) => unknown).call(
+        cachedConfig,
+        isRecord(ctx.location) ? ctx.location : undefined,
+      );
+      const found = optionsFromConfigEntries(entries);
+      if (found !== undefined) return found;
+    } catch {
+      // No cached config available.
+    }
+  }
+  return direct;
+}
+
 export function createTuiPlugin(deps: TuiPluginDeps = {}) {
   return {
     id: TUI_PLUGIN_ID,
@@ -194,58 +274,13 @@ export function createTuiPlugin(deps: TuiPluginDeps = {}) {
       const home = deps.home ?? homedir();
       const file = deps.settingsPath ?? settingsPath(env, home);
       const fileResult = readSettingsFile(file);
-      const resolved = resolveOptions(ctx.options, fileResult.settings, file);
-      const configWarnings = [...fileResult.warnings, ...resolved.warnings];
-      const options = resolved.options;
       const projectDir =
         deps.projectDir ??
         (typeof ctx.location?.directory === "string"
           ? ctx.location.directory
           : process.cwd());
-
-      let discovery: Discovery;
-      try {
-        const discover = deps.discover ?? discoverModels;
-        discovery = await discover({
-          projectDir,
-          ...(options.binary === undefined ? {} : { executablePath: options.binary }),
-          ...(options.args === undefined ? {} : { agentArgs: options.args }),
-          ...(options.minVersion === undefined ? {} : { minVersion: options.minVersion }),
-          cachePath: deps.catalogCachePath ?? catalogCachePath(env, home),
-          cacheKey: options.binary ?? "path-default",
-          ...(deps.now === undefined ? {} : { now: deps.now }),
-        });
-      } catch (error) {
-        discovery = {
-          kind: "placeholder",
-          modelId: NOT_INSTALLED_MODEL,
-          text:
-            `Mistral Vibe (vibe-acp) could not be started (${errorText(error)}). Install it with ` +
-            "`uv tool install mistral-vibe`, sign in once with `vibe --setup`, then restart OpenCode.",
-        };
-      }
-
-      const configText =
-        configWarnings.length > 0 ? configWarningMessage(configWarnings, file) : undefined;
-      if (discovery.kind === "placeholder") {
-        const missing = discovery.modelId === NOT_INSTALLED_MODEL;
-        showToast(ctx, {
-          title: TOAST_TITLE,
-          message:
-            configText === undefined ? discovery.text : `${discovery.text}\n${configText}`,
-          variant: missing ? "error" : "warning",
-        });
-      } else if (configText !== undefined) {
-        showToast(ctx, {
-          title: TOAST_TITLE,
-          message: configText,
-          variant: "warning",
-        });
-      }
-
-      const startupWarnings = new Set<string>(configWarnings);
-      if (discovery.kind === "placeholder") startupWarnings.add(discovery.text);
       const shown = new Set<string>();
+      let startupWarnings = new Set<string>(fileResult.warnings);
       let disposed = false;
 
       const relay = (payload: unknown): void => {
@@ -264,28 +299,87 @@ export function createTuiPlugin(deps: TuiPluginDeps = {}) {
       };
 
       let unsubscribe: (() => void) | undefined;
-      const rpc = rpcSurfaceOf(ctx);
+      let rpc: RpcSurface | undefined;
       try {
+        rpc = rpcSurfaceOf(ctx);
         if (rpc?.events !== undefined && typeof rpc.events.on === "function") {
           const off = rpc.events.on("notice", relay);
           if (typeof off === "function") unsubscribe = off;
         } else {
           unsubscribe = dataSubscriptionOf(ctx, relay);
         }
-        if (typeof rpc?.pending === "function") {
-          try {
-            const answer = await rpc.pending({});
-            const notices = isRecord(answer) && Array.isArray(answer["notices"])
-              ? answer["notices"]
-              : [];
-            for (const notice of notices) relay(notice);
-          } catch {
-            // The server may not have registered the RPC yet; live events still work.
-          }
-        }
       } catch {
-        // Relay is best-effort; startup checks already ran.
+        // Relay is best-effort; startup checks still run.
       }
+
+      // Discovery can spawn an external binary and block for a long time;
+      // keep it off the setup() path so the TUI can paint immediately.
+      const background = (async (): Promise<void> => {
+        try {
+          const pluginOptions = await pluginOptionsOf(ctx, projectDir);
+          if (disposed) return;
+          const resolved = resolveOptions(pluginOptions, fileResult.settings, file);
+          const configWarnings = [...fileResult.warnings, ...resolved.warnings];
+          const options = resolved.options;
+          let discovery: Discovery;
+          try {
+            const discover = deps.discover ?? discoverModels;
+            discovery = await discover({
+              projectDir,
+              ...(options.binary === undefined ? {} : { executablePath: options.binary }),
+              ...(options.args === undefined ? {} : { agentArgs: options.args }),
+              ...(options.minVersion === undefined ? {} : { minVersion: options.minVersion }),
+              cachePath: deps.catalogCachePath ?? catalogCachePath(env, home),
+              cacheKey: options.binary ?? "path-default",
+              ...(deps.now === undefined ? {} : { now: deps.now }),
+            });
+          } catch (error) {
+            discovery = {
+              kind: "placeholder",
+              modelId: NOT_INSTALLED_MODEL,
+              text:
+                `Mistral Vibe (vibe-acp) could not be started (${errorText(error)}). Install it with ` +
+                "`uv tool install mistral-vibe`, sign in once with `vibe --setup`, then restart OpenCode.",
+            };
+          }
+          if (disposed) return;
+          const configText =
+            configWarnings.length > 0 ? configWarningMessage(configWarnings, file) : undefined;
+          if (discovery.kind === "placeholder") {
+            const missing = discovery.modelId === NOT_INSTALLED_MODEL;
+            showToast(ctx, {
+              title: TOAST_TITLE,
+              message:
+                configText === undefined ? discovery.text : `${discovery.text}\n${configText}`,
+              variant: missing ? "error" : "warning",
+            });
+          } else if (configText !== undefined) {
+            showToast(ctx, {
+              title: TOAST_TITLE,
+              message: configText,
+              variant: "warning",
+            });
+          }
+          const nextStartupWarnings = new Set<string>(configWarnings);
+          if (discovery.kind === "placeholder") nextStartupWarnings.add(discovery.text);
+          startupWarnings = nextStartupWarnings;
+          if (disposed) return;
+          if (typeof rpc?.pending === "function") {
+            try {
+              const answer = await rpc.pending({});
+              const notices = isRecord(answer) && Array.isArray(answer["notices"])
+                ? answer["notices"]
+                : [];
+              for (const notice of notices) relay(notice);
+            } catch {
+              // The server may not have registered the RPC yet; live events still work.
+            }
+          }
+        } catch {
+          // Diagnostics are best-effort and never break the TUI.
+        }
+      })();
+      void background.catch(() => undefined);
 
       return async () => {
         disposed = true;
