@@ -142,7 +142,8 @@ and usage updates reset the window, so long streaming turns are unbounded.
 
 Symptom: the turn shows a running `ui.ask_user_question` tool call, the
 chat text says the agent needs your answer, but no question form/dock
-appears in the GUI/TUI. This is the F13 upstream gap (OpenCode 2.5.1):
+appears in the GUI/TUI. This is the F13 upstream gap (OpenCode 2.5.1 and
+2.6.6):
 forms created through the plugin API are broadcast without the location
 tag location-scoped clients subscribe to, so they don't pop up live
 (they render when you reopen/refresh the session; answers submitted
@@ -289,7 +290,7 @@ from stdin.
   is explicit and executable from WSL.
 - The OpenCode provider plugin on Windows (`opencode-vibe-provider`):
   its `node_modules/vibe-acp-client` must be resolvable by Windows Node/Bun.
-  The provider depends on `vibe-acp-client@^0.5.4` from the npm registry, so a
+  The provider depends on `vibe-acp-client@^0.5.5` from the npm registry, so a
   clean `npm ci` installs a real package copy. If a tree predates that rule or
   was created from WSL with an old `file:..` link, Windows may log
   `failed to load plugin` / `Cannot find package 'vibe-acp-client'` and

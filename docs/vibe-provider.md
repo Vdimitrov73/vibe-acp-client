@@ -55,7 +55,7 @@ provider package next to any existing plugins, and restart OpenCode:
 ```
 
 The optional diagnostic CLI can be run with
-`npx vibe-acp-client@0.5.4 --check` without a global install.
+`npx vibe-acp-client@0.5.5 --check` without a global install.
 
 ### Source checkout
 
@@ -65,7 +65,7 @@ cd opencode-vibe-provider
 npm test         # headless verification
 ```
 
-The provider depends on the published `vibe-acp-client@^0.5.4` package.
+The provider depends on the published `vibe-acp-client@^0.5.5` package.
 `scripts/setup-source.mjs` packs the freshly built local root tarball and
 installs it over the provider's `node_modules/vibe-acp-client` copy with
 `--no-save --ignore-scripts`, so a source checkout always runs its own root
@@ -393,7 +393,8 @@ either streams the install/upgrade command as the reply and spawns nothing.
   form API over PID-verified loopback (`src/form-service.ts`, adapted
   from PVLPM/opencode-vibe-agent): its `form.created` events carry the
   location tag attached clients require, so forms render live in the
-  embedded TUI / desktop-managed service (verified on OpenCode 2.5.1).
+  embedded TUI / desktop-managed service (verified on OpenCode 2.5.1 and
+  2.6.6).
   When no registered service matches this process (e.g. a plain
   `opencode serve` without `--service`), the bridge falls back to the
   plugin `ctx.session.form` surface, whose events are untagged: forms
@@ -452,3 +453,6 @@ npm test   # unit, fake-agent provider integration, real-server loading
 The loading suite boots the installed OpenCode binary against the fake agent
 (`--scenario model`) and proves provider `vibe-agent` plus both fake models
 are published. No test sends a prompt to the real harness.
+
+Verified against OpenCode 2.6.6 and Mistral Vibe 3.2.7: WSL full provider suite
+310/310, Windows 303/303 non-PTY (the POSIX pty tests skip on `win32`).

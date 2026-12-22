@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.5] - 2026-12-21
+
+### Fixed
+
+- TUI entrypoint compatibility with OpenCode 2.6.x: when the host passes an
+  empty `ctx.options` to a TUI plugin (upstream OpenCode `#63806`), resolve the
+  provider's effective plugin options through the client config API and merge
+  them with `vibe-agent.json` settings so discovery uses the configured
+  `vibe-acp` binary and arguments. TUI `setup()` now returns without waiting
+  for `vibe-acp` discovery, so slow or failing discovery cannot delay initial
+  TUI paint; late results are ignored after cleanup.
+- Windows real-host test harness: resolve `.ps1`/`.cmd`/extensionless npm
+  shims to the native `opencode.exe`, skip POSIX `script`/`timeout` pty tests
+  on `win32`, isolate `HOME`/`USERPROFILE` (and Windows AppData paths) per
+  test workspace, strip ambient OpenCode session variables, attach spawn error
+  handlers, and include concise serve-log tails on boot retries.
+
+### Verified
+
+- Verified on OpenCode `2.6.6` and Mistral Vibe `3.2.7`: WSL full provider
+  suite `310/310`, Windows `303/303` non-PTY (POSIX pty tests skipped on
+  `win32`).
+
 ## [0.5.4] - 2026-12-18
 
 ### Added

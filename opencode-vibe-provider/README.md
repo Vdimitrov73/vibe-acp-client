@@ -14,8 +14,9 @@ discovery, limits, and internals: [`docs/vibe-provider.md`](../docs/vibe-provide
   and CLI declare the same floor in `engines`, so one Node version serves both
   packages.
 - OpenCode **v2** with the V2 plugin API (`@opencode/plugin@^2.0.0`). The V1
-  API and any v3+ runtime are out of scope. OpenCode 2.5.1 is the version last
-  verified by actual testing; no other V2 release is claimed as tested.
+  API and any v3+ runtime are out of scope. OpenCode 2.6.6 and Mistral Vibe
+  3.2.7 are the versions last verified by actual testing; no other release is
+  claimed as tested.
 - The official Vibe CLI, installed and authenticated, providing `vibe-acp`.
   This plugin never reads or manages Vibe credentials.
 - A project directory you want the agent to work in.
@@ -129,17 +130,17 @@ configuration.
 
 ## Developer / Source Installation
 
-Clone the `v0.5.4` tag. GitLab is the primary repository:
+Clone the `v0.5.5` tag. GitLab is the primary repository:
 
 ```sh
-git clone --branch v0.5.4 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
+git clone --branch v0.5.5 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
 GitHub is an alternative mirror:
 
 ```sh
-git clone --branch v0.5.4 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
+git clone --branch v0.5.5 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
@@ -157,7 +158,7 @@ npm run setup
    facade and diagnostic CLI).
 2. Packs the freshly built root package into a temporary directory.
 3. Provider: `npm ci` and `npm run build` (installs dependencies, including the
-   published `vibe-acp-client@^0.5.4` semver dependency from the npm registry).
+   published `vibe-acp-client@^0.5.5` semver dependency from the npm registry).
 4. Installs the freshly packed local root tarball over the provider's
    `node_modules/vibe-acp-client` copy with
    `--no-save --ignore-scripts`, so the checkout always runs its own root code
@@ -348,7 +349,7 @@ npx vibe-acp-client --check   # or: vibe-acp-client --check (global CLI)
 ```
 
 You can also install the diagnostic CLI globally with
-`npm install -g vibe-acp-client` (append `@0.5.4` to pin this release). From a
+`npm install -g vibe-acp-client` (append `@0.5.5` to pin this release). From a
 source checkout root, run the non-billable diagnostic:
 
 ```sh
@@ -375,9 +376,9 @@ cd opencode-vibe-provider && npm test
 The suite includes unit and fake-agent integration tests plus real-host suites
 (`loading`, `form-visibility`, `elicitation-e2e`) that skip unless
 `OPENCODE_TEST_BIN` points at an OpenCode executable or `opencode` is on
-`PATH`. OpenCode 2.5.1 is the version last verified by actual testing; no other
-OpenCode V2 release is claimed as tested. No test sends a prompt to the real
-harness.
+`PATH`. OpenCode 2.6.6 and Mistral Vibe 3.2.7 are the versions last verified by
+actual testing (WSL 310/310, Windows 303/303 non-PTY); no other release is
+claimed as tested. No test sends a prompt to the real harness.
 
 Both packages need Node.js >= 22.19.0.
 

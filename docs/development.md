@@ -6,7 +6,7 @@ How to build, test and change vibe-acp-client.
 
 Requirements: Node.js >= 22.19.0 for the root CLI/facade and
 `opencode-vibe-provider/` (verified 22.24.0), and npm (verified 9.2.0, 10.8.2,
-11.21.3 and 12.0.2; the v0.5.4 root lockfile is generated with Node 24.15.0
+11.21.3 and 12.0.2; the v0.5.5 root lockfile is generated with Node 24.15.0
 and npm 12.0.2). Bun is not required and not supported as the runtime. The real
 Vibe harness is not needed for development or tests.
 
@@ -22,7 +22,7 @@ npm run audit:mandate
 `npm run setup` runs `scripts/setup-source.mjs`: `npm ci` and `npm run build`
 at the root, pack the freshly built root tarball, then `npm ci` and
 `npm run build` in `opencode-vibe-provider/`. The provider lock resolves
-`vibe-acp-client@^0.5.4` from the npm registry; after `npm ci`, setup installs
+`vibe-acp-client@^0.5.5` from the npm registry; after `npm ci`, setup installs
 the local root tarball over the provider's `node_modules/vibe-acp-client` with
 `--no-save --ignore-scripts`, leaving both committed manifests and lockfiles
 untouched while preserving the locked dependency versions. Build the root first
@@ -56,7 +56,7 @@ interactive sessions belong to the provider plugin. `npm run dev` always runs
 packages, installs the root tarball in a clean temp directory with
 `--omit=dev --ignore-scripts` and checks `--check` against the fake agent, then
 installs the provider tarball in another clean temp directory, verifies it pulls
-`vibe-acp-client@0.5.4` from the npm registry and imports cleanly. See
+`vibe-acp-client@0.5.5` from the npm registry and imports cleanly. See
 [docs/distribution.md](distribution.md).
 
 ## Project layout
@@ -175,7 +175,7 @@ explicitly authorized. Never send a model prompt in tests or automation.
 - The suite is timing-sensitive; integration flows spawn real subprocesses
   and can time out under load. Re-run a failing file alone before
   investigating; a reproducible failure is a real bug.
-- The provider resolves `vibe-acp-client@^0.5.4` from the npm registry. For a
+- The provider resolves `vibe-acp-client@^0.5.5` from the npm registry. For a
   source checkout, `npm run setup` overlays the freshly packed local root
   tarball over the provider's `node_modules/vibe-acp-client` copy. If a stale
   tree contains a symlink or old copy, remove the provider's `node_modules` and
