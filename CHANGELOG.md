@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.6] - 2026-12-21
+
+### Fixed
+
+- Restored Mistral Vibe 3.2.7 permission prompts: sparse
+  `session/request_permission` requests are enriched from earlier `tool_call`
+  updates, advertised `mcp_opencode_host.<tool>` gate asks are allowed, and
+  subagent delegation routes through OpenCode host subagents when configured
+  (with Vibe's internal subagents disabled in that mode). Credit to
+  `@rorotheworld` for Issue #1 / PR #2.
+- Permission hardening: fail-closed rejection of conflicting path/URL aliases,
+  bounded per-session cache cleanup with consumed entries, a 64 KiB `rawInput`
+  cap and cloned storage, real-path symlink and Windows 8.3 containment
+  checks, and versioned/scoped TUI package-spec matching.
+- Test harness improvements: OS-assigned `--port 0` allocation in real-host
+  serve tests (with actual-port parsing and explicit-port retry) and a fast
+  `init-hang` path in `fake-agent.mjs`.
+
 ## [0.5.5] - 2026-12-21
 
 ### Fixed

@@ -39,7 +39,7 @@ builds. See [docs/distribution.md](docs/distribution.md).
 ## Prerequisites
 
 - **Node.js >= 22.19.0** and npm (verified with Node 22.24.0 and npm 10.8.2;
-  the v0.5.5 root lockfile is generated with Node 24.15.0 and npm 12.0.2). One
+  the v0.5.6 root lockfile is generated with Node 24.15.0 and npm 12.0.2). One
   floor covers both packages: the provider's OpenCode v2 host SDK
   (`@opencode/plugin` -> `@opencode/util` -> `@effect/platform-node` -> `undici`
   8) declares it.
@@ -175,7 +175,7 @@ misses it, set `"binary"` in the plugin options to that environment's absolute
 The diagnostic CLI is optional for npm users. Run it without a global install
 with `npx vibe-acp-client --check`, or install the `vibe-acp-client` CLI
 globally with `npm install -g vibe-acp-client` and run
-`vibe-acp-client --check`. Append `@0.5.5` to either command to pin this
+`vibe-acp-client --check`. Append `@0.5.6` to either command to pin this
 release.
 
 `vibe-agent/<alias>` models then appear in the model picker. If the harness is
@@ -192,14 +192,14 @@ and [docs/vibe-provider.md](docs/vibe-provider.md).
 Clone the release tag with Git. GitLab is the primary repository:
 
 ```sh
-git clone --branch v0.5.5 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
+git clone --branch v0.5.6 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
 GitHub is an alternative mirror:
 
 ```sh
-git clone --branch v0.5.5 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
+git clone --branch v0.5.6 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
@@ -216,7 +216,7 @@ npm run setup
    dependencies and compiles the shared facade and diagnostic CLI).
 2. Packs the freshly built root package into a temporary directory.
 3. `npm ci` and `npm run build` in `opencode-vibe-provider/` (installs provider
-   dependencies, including the published `vibe-acp-client@^0.5.5` semver
+   dependencies, including the published `vibe-acp-client@^0.5.6` semver
    dependency from the npm registry).
 4. Installs the freshly packed local root tarball over the provider's
    `node_modules/vibe-acp-client` copy with
@@ -330,7 +330,7 @@ npx vibe-acp-client --check   # or: vibe-acp-client --check (global CLI)
 ```
 
 You can also install the diagnostic CLI globally with
-`npm install -g vibe-acp-client` (append `@0.5.5` to pin this release). From a
+`npm install -g vibe-acp-client` (append `@0.5.6` to pin this release). From a
 source checkout, run the diagnostic from the repository root:
 
 ```sh
