@@ -18,7 +18,6 @@ import {
   startServe,
   stopServe,
   waitFor,
-  workspacePort,
   type ServeHandle,
   type Workspace,
 } from "../helpers/live-harness.js";
@@ -94,7 +93,7 @@ describe("vibe provider loading on a real opencode serve", () => {
         ].join("\n"),
       );
 
-      const serve = await startServe(workspace, workspacePort(3), {
+      const serve = await startServe(workspace, 0, {
         PROBE_LOG: probeLog,
       });
       serves.push(serve);

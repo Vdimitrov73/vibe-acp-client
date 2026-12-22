@@ -23,7 +23,6 @@ import {
   trackSpawnError,
   waitFor,
   withServeTail,
-  workspacePort,
   type ServeHandle,
   type Workspace,
   workspaceEnv,
@@ -120,7 +119,6 @@ function readProbe(path: string): ProbeRecord[] {
 
 async function bootServe(
   workspace: Workspace,
-  port: number,
   delayMs: number,
   extraEnv: Readonly<Record<string, string>> = {},
 ): Promise<{ serve: ServeHandle; probeLog: string }> {
@@ -131,7 +129,7 @@ async function bootServe(
   // Probe plugin setup (session create) is load-sensitive in full-suite
   // sequencing; restart the serve once if it does not come up.
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const serve = await startServe(workspace, port, {
+    const serve = await startServe(workspace, 0, {
       PROBE_LOG: probeLog,
       PROBE_FORM_DELAY_MS: String(delayMs),
       ...extraEnv,
@@ -200,7 +198,7 @@ describe("native session.form on a real opencode serve", () => {
     async () => {
       const workspace = createWorkspace("form-visibility-api-");
       workspaces.push(workspace);
-      const { serve, probeLog } = await bootServe(workspace, workspacePort(11), 0);
+      const { serve, probeLog } = await bootServe(workspace, 0);
 
       const created = await waitForRecord(
         probeLog,
@@ -271,7 +269,7 @@ describe("native session.form on a real opencode serve", () => {
       // them live (they render on open via list hydration - next test).
       // The provider's mitigation is the unseen-grace cancel in forms.ts;
       // this test pins the upstream behavior so its fix is noticed.
-      const { serve, probeLog } = await bootServe(workspace, workspacePort(12), 12_000);
+      const { serve, probeLog } = await bootServe(workspace, 12_000);
 
       const session = await waitForRecord(
         probeLog,
@@ -309,7 +307,7 @@ describe("native session.form on a real opencode serve", () => {
     async () => {
       const workspace = createWorkspace("form-visibility-tui-pre-");
       workspaces.push(workspace);
-      const { serve, probeLog } = await bootServe(workspace, workspacePort(13), 0);
+      const { serve, probeLog } = await bootServe(workspace, 0);
 
       const session = await waitForRecord(
         probeLog,
@@ -335,7 +333,7 @@ describe("native session.form on a real opencode serve", () => {
       workspaces.push(workspace);
       // Probe form delay is effectively never; the test creates the form
       // itself over HTTP while the TUI is attached.
-      const { serve, probeLog } = await bootServe(workspace, workspacePort(14), 600_000);
+      const { serve, probeLog } = await bootServe(workspace, 600_000);
 
       const session = await waitForRecord(
         probeLog,
@@ -398,7 +396,7 @@ describe("native session.form on a real opencode serve", () => {
     async () => {
       const workspace = createWorkspace("form-visibility-openapi-");
       workspaces.push(workspace);
-      const { serve } = await bootServe(workspace, workspacePort(17), 600_000);
+      const { serve } = await bootServe(workspace, 600_000);
       let allPaths: string[] = [];
       for (const candidate of ["/api/openapi.json", "/openapi.json", "/api/docs/openapi.json"]) {
         const response = await fetch(`${serve.url}${candidate}`, {
@@ -424,7 +422,7 @@ describe("native session.form on a real opencode serve", () => {
     async () => {
       const workspace = createWorkspace("form-visibility-tui-keys-");
       workspaces.push(workspace);
-      const { serve, probeLog } = await bootServe(workspace, workspacePort(16), 0);
+      const { serve, probeLog } = await bootServe(workspace, 0);
       const created = await waitForRecord(
         probeLog,
         (record) => record.ev === "form_created",
@@ -490,7 +488,7 @@ describe("native session.form on a real opencode serve", () => {
     async () => {
       const workspace = createWorkspace("form-visibility-tui-switch-");
       workspaces.push(workspace);
-      const { serve, probeLog } = await bootServe(workspace, workspacePort(18), 0);
+      const { serve, probeLog } = await bootServe(workspace, 0);
       const created = await waitForRecord(
         probeLog,
         (record) => record.ev === "form_created",
@@ -617,18 +615,18 @@ describe("native session.form on a real opencode serve", () => {
       // the Desktop-managed-WSL topology from upstream issue #49269.
       const shared = await startServe(
         workspace,
-        workspacePort(5),
+        0,
         {},
         { service: true },
       );
       serves.push(shared);
-      const sidecar = await startServe(workspace, workspacePort(6));
+      const sidecar = await startServe(workspace, 0);
       serves.push(sidecar);
 
       const registration = join(workspace.state, "opencode", "service.json");
       const endpoint = await Service.discover({ file: registration });
       expect(endpoint).toBeDefined();
-      expect(endpoint!.url).toContain(`:${workspacePort(5)}`);
+      expect(endpoint!.url).toContain(`:${shared.port}`);
       const clientA = OpenCode.make({
         baseUrl: endpoint!.url,
         headers: Service.headers(endpoint!),

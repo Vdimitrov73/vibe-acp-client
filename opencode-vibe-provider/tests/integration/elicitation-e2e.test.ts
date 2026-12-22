@@ -21,7 +21,6 @@ import {
   startServe,
   stopServe,
   waitFor,
-  workspacePort,
   ptyText,
   trackSpawnError,
   withServeTail,
@@ -84,7 +83,6 @@ function probeSource(): string {
 
 async function bootE2E(
   workspace: Workspace,
-  port: number,
   graceMs: number,
   transport?: "loopback" | "plugin",
   promptScenario = "elicit",
@@ -123,7 +121,7 @@ async function bootE2E(
   // placeholder on failure; a cold bun start under load can flake it, so
   // allow one serve restart before failing the test.
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const serve = await startServe(workspace, port, { PROBE_LOG: probeLog });
+    const serve = await startServe(workspace, 0, { PROBE_LOG: probeLog });
     serves.push(serve);
     const boot = await fetch(
       `${serve.url}/api/location?directory=${encodeURIComponent(workspace.project)}`,
@@ -266,7 +264,7 @@ describe("Vibe elicitation end-to-end on a real serve (fake agent)", () => {
     async () => {
       const workspace = createWorkspace("elicitation-e2e-answer-");
       workspaces.push(workspace);
-      const { serve, probeLog } = await bootE2E(workspace, workspacePort(21), 120_000);
+      const { serve, probeLog } = await bootE2E(workspace, 120_000);
       const sessionID = await createSession(serve.url);
       await promptSession(serve.url, sessionID);
 
@@ -293,7 +291,7 @@ describe("Vibe elicitation end-to-end on a real serve (fake agent)", () => {
       workspaces.push(workspace);
       // Plugin transport forces the untagged surface the grace protects;
       // the loopback surface (default) is live-visible and never graced.
-      const { serve, probeLog } = await bootE2E(workspace, workspacePort(22), 8_000, "plugin");
+      const { serve, probeLog } = await bootE2E(workspace, 8_000, "plugin");
       const sessionID = await createSession(serve.url);
       await promptSession(serve.url, sessionID);
 
@@ -334,8 +332,12 @@ describe("Vibe elicitation end-to-end on a real serve (fake agent)", () => {
       writeFileSync(join(probeDir, "index.js"), probeSource());
       const probeLog = join(workspace.root, "probe-log.jsonl");
       // The embedded backend is a managed service on a configured port;
-      // the default (49374) belongs to the user's real service.
-      spawnSync(OPENCODE_BIN, ["service", "set", "port", String(workspacePort(19))], {
+      // the default (49374) belongs to the user's real service. Let OpenCode
+      // allocate a free port once, then release it for the embedded service.
+      const portProbe = await startServe(workspace, 0);
+      const embeddedPort = portProbe.port;
+      await stopServe(portProbe);
+      spawnSync(OPENCODE_BIN, ["service", "set", "port", String(embeddedPort)], {
         cwd: workspace.project,
         env: workspaceEnv(workspace),
         timeout: 30_000,
@@ -407,7 +409,6 @@ describe("Vibe elicitation end-to-end on a real serve (fake agent)", () => {
       // (enabled file-only) instead of ACP elicitation.
       const { serve, probeLog } = await bootE2E(
         workspace,
-        workspacePort(24),
         120_000,
         "loopback",
         "bridge-question",

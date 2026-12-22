@@ -132,6 +132,48 @@ describe("vibe provider against the fake agent", () => {
     expect(await fakeAgentProcesses()).toBeLessThanOrEqual(before);
   });
 
+  it("enriches a sparse permission request from a tool_call update and maps it", async () => {
+    const dir = project();
+    const assertCalls: Array<Record<string, unknown>> = [];
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      executablePath: process.execPath,
+      agentArgs: [FAKE_AGENT, "--scenario", "sparse-permission", "--scenario", "model"],
+      permission: {
+        permission: {
+          assert: async (input) => {
+            assertCalls.push(input as unknown as Record<string, unknown>);
+          },
+        },
+      },
+    });
+
+    const result = await model.doGenerate({
+      prompt: [{ role: "user", content: [{ type: "text", text: "read notes" }] }],
+      headers: {
+        "x-opencode-session-id": "ses-sparse-perm-1",
+        "x-vibe-agent-cwd": dir,
+      },
+    });
+    expect(
+      result.content.some(
+        (part) => part.type === "text" && part.text.includes("Permission granted."),
+      ),
+    ).toBe(true);
+    expect(assertCalls).toHaveLength(1);
+    expect(assertCalls[0]).toMatchObject({
+      sessionID: "ses-sparse-perm-1",
+      action: "read",
+      resources: ["notes.txt"],
+      save: [],
+      metadata: {
+        tool: "read_file",
+        title: "Read notes",
+        kind: "read",
+      },
+    });
+  });
+
   it("reuses one Vibe session across same-session provider calls", async () => {
     const dir = project();
     const eventsPath = join(dir, ".events.jsonl");

@@ -192,12 +192,19 @@ function isProviderPackageSpec(value: unknown): boolean {
   if (typeof value !== "string") return false;
   const spec = value.trim().replace(/[\\/]+$/, "");
   if (spec.length === 0) return false;
-  if (spec === PROVIDER_PACKAGE_NAME) return true;
-  const pathPart = spec.includes("::path:")
-    ? spec.slice(spec.lastIndexOf("::path:") + "::path:".length)
-    : spec;
-  const segments = pathPart.split(/[\\/]/).filter((segment) => segment.length > 0);
-  return segments[segments.length - 1] === PROVIDER_PACKAGE_NAME;
+  if (spec.includes("::path:")) {
+    const pathPart = spec.slice(spec.lastIndexOf("::path:") + "::path:".length);
+    const segments = pathPart.split(/[\\/]/).filter((segment) => segment.length > 0);
+    return segments[segments.length - 1] === PROVIDER_PACKAGE_NAME;
+  }
+  if (spec.startsWith("@")) return false;
+  if (spec.includes("/") || spec.includes("\\")) {
+    const segments = spec.split(/[\\/]/).filter((segment) => segment.length > 0);
+    return segments[segments.length - 1] === PROVIDER_PACKAGE_NAME;
+  }
+  const at = spec.indexOf("@");
+  const name = at === -1 ? spec : spec.slice(0, at);
+  return name === PROVIDER_PACKAGE_NAME;
 }
 
 function optionsFromConfigEntries(entries: unknown): Record<string, unknown> | undefined {

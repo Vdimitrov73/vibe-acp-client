@@ -18,13 +18,9 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path";
 import { Readable, Writable } from "node:stream";
 
-import {
-  agent,
-  methods,
-  ndJsonStream,
-  PROTOCOL_VERSION,
-  RequestError,
-} from "@agentclientprotocol/sdk";
+// The ACP SDK is imported lazily before the agent app is built: the init-hang
+// startup-timeout fixture must be able to write its event and hang without
+// paying the SDK module-load cost on slow WSL /mnt/c checkouts.
 
 const AGENT_INFO = {
   name: "fake-vibe",
@@ -93,6 +89,7 @@ const PROMPT_SCENARIOS = new Set([
   "activity",
   "storm",
   "permission",
+  "sparse-permission",
   "fs",
   "fs-escape",
   "terminal",
@@ -351,6 +348,15 @@ function logRecv(method, id, params) {
 function recordEvent(event, fields) {
   if (eventsPath === null) return;
   appendJsonl(eventsPath, { event, ...fields });
+}
+
+if (hasScenario("init-hang")) {
+  // Startup-timeout fixture: report the hung pid immediately and stay alive
+  // without answering initialize, before importing the SDK.
+  recordEvent("init_hang", { pid: process.pid });
+  logErr("init-hang: waiting forever without answering initialize");
+  setInterval(() => undefined, 60_000);
+  await new Promise(() => undefined);
 }
 
 // ---------------------------------------------------------------------------
@@ -957,6 +963,56 @@ async function runPermission(ctx, sessionId, session) {
   return { stopReason: "end_turn" };
 }
 
+async function runSparsePermission(ctx, sessionId, cwd) {
+  // Vibe 3.2.7 shape: the tool call details (meta tool name + snake_case
+  // file_path) arrive first as a tool_call update, then the permission request
+  // carries only the tool call id.
+  const filePath = join(cwd, "notes.txt");
+  await sendUpdate(ctx, sessionId, {
+    sessionUpdate: "tool_call",
+    toolCallId: "tc-sparse-perm-1",
+    title: "Read notes",
+    kind: "read",
+    status: "pending",
+    rawInput: { file_path: filePath },
+    _meta: { tool_name: "read_file" },
+  });
+
+  const request = ctx.client.request(methods.client.session.requestPermission, {
+    sessionId,
+    toolCall: { toolCallId: "tc-sparse-perm-1" },
+    options: [
+      { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+      { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+    ],
+  });
+  request.catch(() => undefined);
+
+  let outcome;
+  try {
+    const response = await request;
+    outcome = response.outcome;
+  } catch (error) {
+    recordEvent("permission_error", describeError(error));
+    outcome = { outcome: "cancelled" };
+  }
+  recordEvent("permission_outcome", {
+    outcome: outcome.outcome,
+    optionId: outcome.optionId ?? null,
+  });
+
+  const denied =
+    outcome.outcome === "cancelled" ||
+    typeof outcome.optionId !== "string" ||
+    !outcome.optionId.startsWith("allow");
+  await sendUpdate(
+    ctx,
+    sessionId,
+    textChunk("msg-sparse-perm-1", denied ? "Permission denied." : "Permission granted."),
+  );
+  return { stopReason: denied ? "refusal" : "end_turn" };
+}
+
 async function runFs(ctx, sessionId, cwd) {
   const readPath = join(cwd, "hello.txt");
   const writePath = join(cwd, "out.txt");
@@ -1268,6 +1324,14 @@ async function runUnknownUpdate(ctx, sessionId) {
 // Agent app
 // ---------------------------------------------------------------------------
 
+const {
+  agent,
+  methods,
+  ndJsonStream,
+  PROTOCOL_VERSION,
+  RequestError,
+} = await import("@agentclientprotocol/sdk");
+
 const app = agent({ name: "fake-vibe" });
 
 // Wrap registered handlers so FAKE_AGENT_LOG captures every dispatched request
@@ -1289,11 +1353,6 @@ function handleNotification(method, handler) {
 handleRequest(methods.agent.initialize, (ctx) => {
   if (hasScenario("init-error")) {
     throw new RequestError(-32603, "initialize refused");
-  }
-  if (hasScenario("init-hang")) {
-    recordEvent("init_hang", { pid: process.pid });
-    logErr("init-hang: waiting forever without answering initialize");
-    return new Promise(() => undefined);
   }
   // N7 handshake scenarios: refuse elicitation.form (finite JSON-RPC
   // code) - live connection, connection-ending, or outright death.
@@ -1597,6 +1656,8 @@ handleRequest(methods.agent.session.prompt, async (ctx) => {
       return runDiffStorm(ctx, sessionId, cwd);
     case "permission":
       return runPermission(ctx, sessionId, session);
+    case "sparse-permission":
+      return runSparsePermission(ctx, sessionId, cwd);
     case "fs":
       return runFs(ctx, sessionId, cwd);
     case "fs-escape":

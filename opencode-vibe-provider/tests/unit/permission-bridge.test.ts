@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createPermissionBridge, mapPermissionRequest } from "../../src/permission-bridge.js";
 
@@ -74,6 +77,45 @@ describe("mapPermissionRequest (F4)", () => {
     ).toEqual({ action: "skill", resources: ["report"] });
   });
 
+  it("refuses conflicting path and URL aliases instead of choosing one", () => {
+    expect(
+      mapPermissionRequest(
+        request({
+          name: "read_file",
+          rawInput: { file_path: "/tmp/ws/a.txt", filePath: "/tmp/ws/b.txt" },
+        }),
+        "/tmp/ws",
+      ),
+    ).toBeNull();
+    expect(
+      mapPermissionRequest(
+        request({
+          name: "read_file",
+          rawInput: { file_path: "/tmp/ws/a.txt", filePath: "/tmp/ws/a.txt" },
+        }),
+        "/tmp/ws",
+      ),
+    ).toEqual({ action: "read", resources: ["a.txt"] });
+    expect(
+      mapPermissionRequest(
+        request({
+          name: "open_url",
+          kind: "other",
+          rawInput: { url: "https://x.test/a", uri: "https://evil.test/b" },
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      mapPermissionRequest(
+        request({
+          name: "open_url",
+          kind: "other",
+          rawInput: { url: "https://x.test/a", uri: "https://x.test/a" },
+        }),
+      ),
+    ).toEqual({ action: "webfetch", resources: ["https://x.test/a"] });
+  });
+
   it("asserts external_directory first when a path leaves the session cwd", () => {
     const outside = mapPermissionRequest(
       request({ name: "read_file", rawInput: { file_path: "C:\\other\\notes.txt" } }),
@@ -95,6 +137,71 @@ describe("mapPermissionRequest (F4)", () => {
       externalDirectory: ["/home/u/kb/*"],
     });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "treats a symlink inside cwd pointing outside as external_directory",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "perm-bridge-symlink-"));
+      try {
+        const workspace = join(root, "ws");
+        const outside = join(root, "outside");
+        mkdirSync(workspace);
+        mkdirSync(outside);
+        const secret = join(outside, "secret.txt");
+        writeFileSync(secret, "outside\n");
+        symlinkSync(secret, join(workspace, "link.txt"));
+        const realSecret = realpathSync(secret).replace(/\\/g, "/");
+        expect(
+          mapPermissionRequest(
+            request({
+              name: "read_file",
+              rawInput: { file_path: join(workspace, "link.txt") },
+            }),
+            workspace,
+          ),
+        ).toEqual({
+          action: "read",
+          resources: [realSecret],
+          externalDirectory: [`${dirname(realSecret).replace(/\\/g, "/")}/*`],
+        });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "resolves more than 40 missing path segments through an in-workspace symlink outside cwd",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "perm-bridge-deep-"));
+      try {
+        const workspace = join(root, "ws");
+        const outside = join(root, "outside");
+        mkdirSync(workspace);
+        mkdirSync(outside);
+        symlinkSync(outside, join(workspace, "escape"), "dir");
+        const segments = Array.from({ length: 45 }, (_, index) => `d${index}`);
+        const target = join(workspace, "escape", ...segments, "notes.txt");
+        const realOutside = realpathSync.native(outside).replace(/\\/g, "/");
+        const resolvedTarget = `${realOutside}/${segments.join("/")}/notes.txt`;
+        expect(
+          mapPermissionRequest(
+            request({
+              name: "read_file",
+              rawInput: { file_path: target },
+            }),
+            workspace,
+          ),
+        ).toEqual({
+          action: "read",
+          resources: [resolvedTarget],
+          externalDirectory: [`${dirname(resolvedTarget).replace(/\\/g, "/")}/*`],
+        });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("falls back to the kind table with the title for unknown tools", () => {
     expect(
@@ -161,6 +268,32 @@ describe("createPermissionBridge", () => {
     expect(calls).toEqual(["read"]);
   });
 
+  it("treats notes.txt inside a temp workspace as in-workspace", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "perm-bridge-ws-"));
+    try {
+      const calls: Array<{ action: string; resources: readonly string[] }> = [];
+      const bridge = createPermissionBridge({
+        context: { sessionID: "ses-1", cwd: workspace },
+        signal: new AbortController().signal,
+        assert: async (input) => {
+          calls.push({ action: input.action, resources: input.resources });
+        },
+      });
+
+      const decision = await bridge(
+        request({
+          name: "read_file",
+          rawInput: { file_path: join(realpathSync.native(workspace), "notes.txt") },
+        }) as never,
+      );
+
+      expect(decision).toEqual({ kind: "allow_once" });
+      expect(calls).toEqual([{ action: "read", resources: ["notes.txt"] }]);
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
   it("denies without asserting when the mapping refuses the request", async () => {
     const calls: string[] = [];
     const bridge = createPermissionBridge({
@@ -172,6 +305,27 @@ describe("createPermissionBridge", () => {
     });
 
     const decision = await bridge(request({ kind: "other", title: "mystery" }) as never);
+
+    expect(decision).toEqual({ kind: "deny" });
+    expect(calls).toEqual([]);
+  });
+
+  it("denies conflicting path aliases without asserting", async () => {
+    const calls: string[] = [];
+    const bridge = createPermissionBridge({
+      context: { sessionID: "ses-1", cwd: "/tmp/ws" },
+      signal: new AbortController().signal,
+      assert: async (input) => {
+        calls.push(input.action);
+      },
+    });
+
+    const decision = await bridge(
+      request({
+        name: "read_file",
+        rawInput: { file_path: "/tmp/ws/safe.txt", filePath: "/etc/passwd" },
+      }) as never,
+    );
 
     expect(decision).toEqual({ kind: "deny" });
     expect(calls).toEqual([]);

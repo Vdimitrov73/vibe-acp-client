@@ -299,6 +299,7 @@ export async function createVibeAgent(
     // Never send a prompt for an already-aborted task.
     signal?.throwIfAborted();
     const active = requireSession();
+    const sessionId = active.getSessionId();
     const onAbort = (): void => {
       cancel();
     };
@@ -312,6 +313,10 @@ export async function createVibeAgent(
       throw error;
     } finally {
       signal?.removeEventListener("abort", onAbort);
+      // Tool-call enrichment cached during this turn is only valid while the
+      // turn is in flight; drop it at settlement so a reused id cannot inherit
+      // stale fields.
+      permissions.clearToolCalls(sessionId);
     }
   };
 
@@ -343,7 +348,11 @@ export async function createVibeAgent(
 
   const close = async (): Promise<void> => {
     if (session === null) return;
-    await session.shutdown();
+    try {
+      await session.shutdown();
+    } finally {
+      permissions.clearToolCalls();
+    }
   };
 
   const answerPermission = (request: PendingPermission): void => {

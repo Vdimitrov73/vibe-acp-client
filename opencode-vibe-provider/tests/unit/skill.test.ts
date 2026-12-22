@@ -20,5 +20,7 @@ describe("bundled vibe-agent-host-tools skill", () => {
     expect(skill.content).toContain("provider/model");
     expect(skill.content).toContain("provider/model#variant");
     expect(skill.content.toLowerCase()).toContain("do not poll or wait");
+    expect(skill.description).toContain("not configured");
+    expect(skill.content).toContain("not configured");
   });
 });

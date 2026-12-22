@@ -550,6 +550,260 @@ describe("PermissionManager sparse request enrichment", () => {
     manager.answer(pendingId(manager), "allow_once");
     await response;
   });
+
+  it("consumes the cache entry when building a pending request", async () => {
+    const manager = new PermissionManager({ timeoutMs: 5000 });
+    const events = capture(manager);
+    manager.observeUpdate("sess-test", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-once",
+      title: "Run once",
+      kind: "execute",
+      rawInput: { command: "echo once" },
+      _meta: { tool_name: "bash" },
+    });
+
+    const first = manager.request({
+      sessionId: "sess-test",
+      toolCall: { toolCallId: "tc-once" } as acp.ToolCallUpdate,
+      options: [wireOption({ optionId: "allow_once" })],
+    });
+    const firstQueued = events.at(-1);
+    expect(firstQueued?.type === "request" ? firstQueued.request.toolCall : undefined).toEqual({
+      toolCallId: "tc-once",
+      title: "Run once",
+      name: "bash",
+      kind: "execute",
+      rawInput: { command: "echo once" },
+    });
+    manager.answer(pendingId(manager), "allow_once");
+    await first;
+
+    const second = manager.request({
+      sessionId: "sess-test",
+      toolCall: { toolCallId: "tc-once" } as acp.ToolCallUpdate,
+      options: [wireOption({ optionId: "allow_once" })],
+    });
+    const secondQueued = events.at(-1);
+    expect(secondQueued?.type === "request" ? secondQueued.request.toolCall : undefined).toEqual({
+      toolCallId: "tc-once",
+      title: "tc-once",
+      name: null,
+      kind: "other",
+    });
+    manager.answer(pendingId(manager), "allow_once");
+    await second;
+  });
+
+  it("clears one session's cache without touching another and clears all on cancel", async () => {
+    const manager = new PermissionManager({ timeoutMs: 5000 });
+    const events = capture(manager);
+    manager.observeUpdate("sess-a", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-clear",
+      title: "From session A",
+      kind: "read",
+      rawInput: { file_path: "/ws/a.txt" },
+      _meta: { tool_name: "read_file" },
+    });
+    manager.observeUpdate("sess-b", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-clear",
+      title: "From session B",
+      kind: "read",
+      rawInput: { file_path: "/ws/b.txt" },
+      _meta: { tool_name: "read_file" },
+    });
+
+    manager.clearToolCalls("sess-a");
+
+    const fromA = manager.request({
+      sessionId: "sess-a",
+      toolCall: { toolCallId: "tc-clear" } as acp.ToolCallUpdate,
+      options: [wireOption({ optionId: "allow_once" })],
+    });
+    const queuedA = events.at(-1);
+    expect(queuedA?.type === "request" ? queuedA.request.toolCall : undefined).toEqual({
+      toolCallId: "tc-clear",
+      title: "tc-clear",
+      name: null,
+      kind: "other",
+    });
+    manager.answer(pendingId(manager), "allow_once");
+    await fromA;
+
+    const fromB = manager.request({
+      sessionId: "sess-b",
+      toolCall: { toolCallId: "tc-clear" } as acp.ToolCallUpdate,
+      options: [wireOption({ optionId: "allow_once" })],
+    });
+    const queuedB = events.at(-1);
+    expect(queuedB?.type === "request" ? queuedB.request.toolCall : undefined).toEqual({
+      toolCallId: "tc-clear",
+      title: "From session B",
+      name: "read_file",
+      kind: "read",
+      rawInput: { file_path: "/ws/b.txt" },
+    });
+    manager.answer(pendingId(manager), "allow_once");
+    await fromB;
+
+    manager.observeUpdate("sess-a", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-cancel",
+      title: "Cancelled turn",
+      kind: "execute",
+      rawInput: { command: "echo cancel" },
+      _meta: { tool_name: "bash" },
+    });
+    manager.cancelAllPending("session-cancel");
+    const afterCancel = manager.request({
+      sessionId: "sess-a",
+      toolCall: { toolCallId: "tc-cancel" } as acp.ToolCallUpdate,
+      options: [wireOption({ optionId: "allow_once" })],
+    });
+    const queuedCancel = events.at(-1);
+    expect(queuedCancel?.type === "request" ? queuedCancel.request.toolCall : undefined).toEqual({
+      toolCallId: "tc-cancel",
+      title: "tc-cancel",
+      name: null,
+      kind: "other",
+    });
+    manager.answer(pendingId(manager), "allow_once");
+    await afterCancel;
+  });
+
+  it("evicts the oldest cached tool call beyond the entry bound", async () => {
+    const manager = new PermissionManager({ timeoutMs: 5000 });
+    const events = capture(manager);
+    for (let index = 0; index <= 512; index += 1) {
+      manager.observeUpdate("sess-test", {
+        sessionUpdate: "tool_call",
+        toolCallId: `tc-${index}`,
+        title: `Tool ${index}`,
+        kind: "read",
+        rawInput: { file_path: `/ws/${index}.txt` },
+        _meta: { tool_name: "read_file" },
+      });
+    }
+
+    const evicted = manager.request({
+      sessionId: "sess-test",
+      toolCall: { toolCallId: "tc-0" } as acp.ToolCallUpdate,
+      options: [wireOption({ optionId: "allow_once" })],
+    });
+    const queuedEvicted = events.at(-1);
+    expect(queuedEvicted?.type === "request" ? queuedEvicted.request.toolCall : undefined).toEqual({
+      toolCallId: "tc-0",
+      title: "tc-0",
+      name: null,
+      kind: "other",
+    });
+    manager.answer(pendingId(manager), "allow_once");
+    await evicted;
+
+    const retained = manager.request({
+      sessionId: "sess-test",
+      toolCall: { toolCallId: "tc-512" } as acp.ToolCallUpdate,
+      options: [wireOption({ optionId: "allow_once" })],
+    });
+    const queuedRetained = events.at(-1);
+    expect(queuedRetained?.type === "request" ? queuedRetained.request.toolCall : undefined).toEqual({
+      toolCallId: "tc-512",
+      title: "Tool 512",
+      name: "read_file",
+      kind: "read",
+      rawInput: { file_path: "/ws/512.txt" },
+    });
+    manager.answer(pendingId(manager), "allow_once");
+    await retained;
+  });
+
+  it("drops oversized raw input instead of retaining it", async () => {
+    const manager = new PermissionManager({ timeoutMs: 5000 });
+    const events = capture(manager);
+    manager.observeUpdate("sess-test", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-big",
+      title: "Large edit",
+      kind: "edit",
+      rawInput: { file_path: "/ws/big.txt", content: "small" },
+      _meta: { tool_name: "edit" },
+    });
+    manager.observeUpdate("sess-test", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-big",
+      rawInput: { file_path: "/ws/big.txt", content: "x".repeat(200_000) },
+    });
+
+    const response = manager.request({
+      sessionId: "sess-test",
+      toolCall: { toolCallId: "tc-big" } as acp.ToolCallUpdate,
+      options: [wireOption({ optionId: "allow_once" })],
+    });
+    const queued = events.at(-1);
+    expect(queued?.type === "request" ? queued.request.toolCall : undefined).toEqual({
+      toolCallId: "tc-big",
+      title: "Large edit",
+      name: "edit",
+      kind: "edit",
+    });
+    manager.answer(pendingId(manager), "allow_once");
+    await response;
+  });
+
+  it("prefers _meta.tool_name over name consistently in updates and requests", async () => {
+    const manager = new PermissionManager({ timeoutMs: 5000 });
+    const events = capture(manager);
+    manager.observeUpdate("sess-test", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-meta",
+      title: "Meta wins",
+      name: "bash",
+      kind: "read",
+      rawInput: { file_path: "/ws/a.txt" },
+      _meta: { tool_name: "read_file" },
+    });
+
+    const first = manager.request({
+      sessionId: "sess-test",
+      toolCall: { toolCallId: "tc-meta" } as acp.ToolCallUpdate,
+      options: [wireOption({ optionId: "allow_once" })],
+    });
+    const firstQueued = events.at(-1);
+    expect(firstQueued?.type === "request" ? firstQueued.request.toolCall.name : undefined).toBe(
+      "read_file",
+    );
+    manager.answer(pendingId(manager), "allow_once");
+    await first;
+
+    manager.observeUpdate("sess-test", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-meta-conflict",
+      title: "Request conflict",
+      name: "bash",
+      kind: "read",
+      rawInput: { file_path: "/ws/b.txt" },
+      _meta: { tool_name: "read_file" },
+    });
+    const second = manager.request({
+      sessionId: "sess-test",
+      toolCall: {
+        toolCallId: "tc-meta-conflict",
+        name: "write_file",
+        _meta: { tool_name: "read_file" },
+      } as acp.ToolCallUpdate,
+      options: [wireOption({ optionId: "allow_once" })],
+    });
+    const secondQueued = events.at(-1);
+    const secondSummary =
+      secondQueued?.type === "request" ? secondQueued.request.toolCall : undefined;
+    expect(secondSummary?.name).toBe("read_file");
+    expect(secondSummary?.title).toBe("Request conflict");
+    expect(secondSummary?.rawInput).toEqual({ file_path: "/ws/b.txt" });
+    manager.answer(pendingId(manager), "allow_once");
+    await second;
+  });
 });
 
 describe("PermissionManager.registerAsHandler", () => {

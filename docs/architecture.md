@@ -650,11 +650,13 @@ are never auto-approved. Timeout (default 300 s) answers `cancelled`, which
 vibe treats as DENY. A reject option also maps to `cancelled`; option ids are
 never hardcoded. `observeUpdate` is fed every `session/update` notification
 (from the facade's `client.onUpdate` listener) and caches the title, kind,
-tool name (`_meta.tool_name`) and raw input of streamed `tool_call` /
-`tool_call_update` entries (bounded, keyed per session). A permission request
-that carries only the tool call id (vibe 3.2.7 main-session shape) is
-enriched from that cache before its `dangerous` classification and before
-the consumer sees it.
+tool name (`_meta.tool_name` wins over `name`) and raw input of streamed
+`tool_call` / `tool_call_update` entries (bounded; nested per session/tool-call
+maps, with a per-entry raw-input cap). A permission request that carries only
+the tool call id (vibe 3.2.7 main-session shape) consumes the cached entry and
+is enriched before its `dangerous` classification and before the consumer sees
+it. Cached entries are cleared per session on turn settlement, on
+`cancelAllPending` and on session close.
 
 ### 7.8 Config manager (component 10)
 

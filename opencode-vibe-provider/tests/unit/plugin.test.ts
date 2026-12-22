@@ -386,6 +386,11 @@ describe("provider plugin setup", () => {
     // A missing bridge binary disables only the bridge; the policy env must
     // still reach the child so invisible Vibe subagents are not a fallback.
     process.env["VIBE_AGENT_BRIDGE_BINARY"] = "/missing/node-xyz";
+    const warnings: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: unknown) => {
+      warnings.push(String(chunk));
+      return true;
+    }) as never);
     try {
       const stub = makeStubCreateAgent({ chunks: ["ok"] });
       const { ctx, hooks } = makeContext(sessionDir);
@@ -411,6 +416,10 @@ describe("provider plugin setup", () => {
         await waitFor(() => expect(stub.calls.creates).toBe(1));
         expect(discoveryEnv).toEqual({ VIBE_ENABLE_SUBAGENTS: "false" });
         expect(stub.calls.options[0]?.env).toEqual({ VIBE_ENABLE_SUBAGENTS: "false" });
+        const combined = warnings.filter(
+          (line) => line.includes("host-tools bridge is disabled") && line.includes("Vibe internal subagents remain disabled"),
+        );
+        expect(combined).toHaveLength(1);
 
         // Ephemeral model calls take the same child environment.
         const sdkHook = hooks.find((hook) => hook.name === "sdk");
@@ -430,6 +439,7 @@ describe("provider plugin setup", () => {
         await cleanup();
       }
     } finally {
+      stderrSpy.mockRestore();
       if (previous === undefined) delete process.env["VIBE_AGENT_BRIDGE_BINARY"];
       else process.env["VIBE_AGENT_BRIDGE_BINARY"] = previous;
     }

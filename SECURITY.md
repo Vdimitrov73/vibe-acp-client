@@ -104,7 +104,11 @@ routes through this client. They do not constrain the agent's own tools.
   `execute`, `edit`, `write`, `delete`, `move`, or any session-wide or permanent
   grant) are never auto-approved, an unanswered request is denied after 5
   minutes, and a `cancelled` answer is a deny on the Vibe side. The client never
-  grants a permission silently and has no auto-approval mode.
+  grants a permission silently and has no auto-approval mode; the provider's
+  narrow exception for Vibe's own approval gate ask before a bridged
+  `mcp_opencode_host.<tool>` call (only for advertised tools, with OpenCode
+  enforcing the host tool's own permissions afterwards) is documented in the
+  OpenCode provider section below.
 - The client cannot sandbox the agent process. That limitation is also recorded
   in the audit's remaining risks. Host-level protection - OS account and
   filesystem permissions, Vibe's own configuration and allow/deny settings, and
@@ -194,7 +198,9 @@ log.
 - Permission approvals are a UI-level control. They depend on the harness
   honoring `session/request_permission`; a malicious or broken agent could act
   without asking. Run only the official harness from a trusted install.
-- `permissionPolicy` accepts only `"ask"`. There is no auto-approval mode.
+- `permissionPolicy` accepts only `"ask"`. There is no auto-approval mode
+  (the provider's narrow `mcp_opencode_host.<tool>` gate-ask exception is
+  described in the OpenCode provider section below).
 - Config and log permissions rely on POSIX mode bits; on Windows they are
   best-effort.
 - No code signing, reproducible-build attestation or update channel exists yet.
@@ -248,9 +254,10 @@ Never include API keys, tokens or the contents of `~/.vibe`.
   permanent or path-scoped; `save: []` is sent on every assert so nothing is
   persisted; an ACP tool kind the mapping does not know is denied without
   prompting; deny, abort or timeout answers `cancelled`, which Vibe reads as
-  deny. There is no auto-approval mode. Vibe's own gate ask for a bridged host
-  tool (`mcp_opencode_host.<tool>`) is answered allow only when `<tool>` was
-  advertised to that session; OpenCode then runs the host tool under its own
+  deny. There is no auto-approval mode for native tools; the sole automatic
+  allow is Vibe's own gate ask for a bridged host tool
+  (`mcp_opencode_host.<tool>`), answered allow only when `<tool>` was
+  advertised to that session. OpenCode then runs the host tool under its own
   permission checks, and unadvertised or unknown names are denied.
 - Child environment: the `buildChildEnv` allowlist only, plus explicit
   overrides. No credential-shaped variables and no `MISTRAL_API_KEY`; the

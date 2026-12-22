@@ -251,11 +251,6 @@ export function stripPasswords(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return copy;
 }
 
-/** A stable per-process port range that cannot collide with 47000+pid. */
-export function workspacePort(offset: number): number {
-  return 50_000 + (process.pid % 400) + offset * 500;
-}
-
 /**
  * The OpenCode major version this plugin supports: any v2 release (the V2
  * plugin API), on both host connections (Windows and Debian WSL). v1 has no V2
@@ -423,14 +418,18 @@ export function trackSpawnError(child: ChildProcess): () => Error | undefined {
   return () => failure;
 }
 
-/** Starts `opencode serve --port N` and waits for the listener to answer. */
-export async function startServe(
+const PORT_IN_USE = /\bIs port \d+ in use\?/i;
+const LISTENING_PORT = /server listening on\s+https?:\/\/[^:\s/]+:(\d+)/i;
+let serveLogCounter = 0;
+
+async function startServeOnce(
   workspace: Workspace,
   port: number,
-  env: Readonly<Record<string, string>> = {},
-  options: { readonly password?: boolean; readonly service?: boolean } = {},
+  env: Readonly<Record<string, string>>,
+  options: { readonly password?: boolean; readonly service?: boolean },
 ): Promise<ServeHandle> {
-  const logPath = join(workspace.root, `serve-${port}.log`);
+  const logTag = port > 0 ? String(port) : `auto-${(serveLogCounter += 1)}`;
+  const logPath = join(workspace.root, `serve-${logTag}.log`);
   try {
     rmSync(logPath, { force: true });
   } catch {
@@ -475,12 +474,13 @@ export async function startServe(
     appendOutput(chunk.toString("utf8"));
   });
 
-  const url = `http://127.0.0.1:${port}`;
+  let resolvedPort = port > 0 ? port : undefined;
+  const urlOf = (resolved: number): string => `http://127.0.0.1:${resolved}`;
   const failSpawn = (): never => {
     child.kill("SIGKILL");
     const detail = spawnError?.message ?? "unknown spawn error";
     throw new Error(
-      `failed to spawn ${OPENCODE_BIN} serve on port ${port}: ${detail}\n` +
+      `failed to spawn ${OPENCODE_BIN} serve on port ${port > 0 ? port : "auto"}: ${detail}\n` +
         `--- serve output tail ---\n${tailOf(output)}`,
       spawnError === undefined ? undefined : { cause: spawnError },
     );
@@ -489,14 +489,30 @@ export async function startServe(
   let lastError = "no attempt";
   while (Date.now() < deadline) {
     if (spawnError !== undefined) failSpawn();
-    try {
-      // 401 is a healthy answer: the listener exists and auth is enforced.
-      const response = await fetch(`${url}/api/plugin`);
-      if (response.status > 0) {
-        return { child, url, port, logPath, output: () => output };
+    if (PORT_IN_USE.test(output)) {
+      child.kill("SIGKILL");
+      throw new Error(
+        `serve failed on port ${port}: port in use\n--- serve output tail ---\n${tailOf(output)}`,
+      );
+    }
+    if (resolvedPort === undefined) {
+      const match = LISTENING_PORT.exec(output);
+      const parsed = match?.[1] === undefined ? NaN : Number(match[1]);
+      if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65_535) {
+        resolvedPort = parsed;
       }
-    } catch (error) {
-      lastError = error instanceof Error ? error.message : String(error);
+    }
+    if (resolvedPort !== undefined) {
+      const url = urlOf(resolvedPort);
+      try {
+        // 401 is a healthy answer: the listener exists and auth is enforced.
+        const response = await fetch(`${url}/api/plugin`);
+        if (response.status > 0) {
+          return { child, url, port: resolvedPort, logPath, output: () => output };
+        }
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : String(error);
+      }
     }
     if (spawnError !== undefined) failSpawn();
     await new Promise<void>((resume) => {
@@ -504,9 +520,35 @@ export async function startServe(
     });
   }
   child.kill("SIGKILL");
+  const target =
+    resolvedPort === undefined ? `port auto (${port})` : `on ${urlOf(resolvedPort)}`;
   throw new Error(
-    `serve did not answer on ${url}: ${lastError}\n--- serve output tail ---\n${tailOf(output)}`,
+    `serve did not answer ${target}: ${lastError}\n--- serve output tail ---\n${tailOf(output)}`,
   );
+}
+
+/**
+ * Starts `opencode serve` and waits for the listener to answer. The default
+ * uses `--port 0`: OpenCode binds an OS-assigned free loopback port (avoiding
+ * Windows Hyper-V/WSL excluded ranges) and the actual port is read from its
+ * listening line. If an explicit port reports in use, retries once on port 0.
+ */
+export async function startServe(
+  workspace: Workspace,
+  port?: number,
+  env: Readonly<Record<string, string>> = {},
+  options: { readonly password?: boolean; readonly service?: boolean } = {},
+): Promise<ServeHandle> {
+  const requested = port ?? 0;
+  try {
+    return await startServeOnce(workspace, requested, env, options);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (requested > 0 && PORT_IN_USE.test(message)) {
+      return await startServeOnce(workspace, 0, env, options);
+    }
+    throw error;
+  }
 }
 
 /** SIGTERM, bounded wait, then SIGKILL; never leaves an orphan. */

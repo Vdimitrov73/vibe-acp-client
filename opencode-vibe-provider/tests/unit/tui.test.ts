@@ -258,6 +258,53 @@ describe("TUI entrypoint toast notifications", () => {
     await cleanup?.();
   });
 
+  it("matches versioned provider specs and ignores foreign scoped packages", async () => {
+    const fakeBinary = join(dir, "fake-vibe-acp");
+    const foreignBinary = join(dir, "foreign-vibe-acp");
+    writeFileSync(fakeBinary, "#!/bin/sh\n", "utf8");
+    writeFileSync(foreignBinary, "#!/bin/sh\n", "utf8");
+    const configGet = vi.fn(async () => [
+      {
+        type: "document",
+        path: join(dir, "opencode.json"),
+        info: {
+          plugins: [
+            {
+              package: "opencode-vibe-provider@0.5.6",
+              options: {
+                binary: fakeBinary,
+                args: ["--scenario", "stream"],
+                minVersion: null,
+              },
+            },
+            {
+              package: "@evil/opencode-vibe-provider",
+              options: {
+                binary: foreignBinary,
+                minVersion: false,
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    const discover = vi.fn(async (_deps: DiscoveryDeps) => healthyDiscovery());
+    const { ctx, toasts } = makeContext({ options: {}, configGet });
+    const plugin = createTuiPlugin({
+      settingsPath: join(dir, "vibe-agent.json"),
+      catalogCachePath: join(dir, "catalog.json"),
+      discover,
+    });
+    const cleanup = await plugin.setup(ctx as never);
+    await waitFor(() => expect(discover).toHaveBeenCalled());
+    const calledWith = discover.mock.calls[0]?.[0];
+    expect(calledWith?.executablePath).toBe(fakeBinary);
+    expect(calledWith?.agentArgs).toEqual(["--scenario", "stream"]);
+    expect(calledWith?.minVersion).toBeNull();
+    expect(toasts).toEqual([]);
+    await cleanup?.();
+  });
+
   it("does not block setup() completion on slow discovery", async () => {
     let resolveDiscovery!: (discovery: Discovery) => void;
     const discover = vi.fn(

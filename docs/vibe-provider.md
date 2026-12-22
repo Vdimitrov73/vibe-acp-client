@@ -187,9 +187,12 @@ either streams the install/upgrade command as the reply and spawns nothing.
    carry only `toolCallId`) from cached `session/update` tool-call details,
    including `_meta.tool_name`. Known tool names map first with structured raw
    input fields (`file_path`/`filePath`, `command`, `url`, `pattern`, `query`,
-   `name`); unknown tools fall back to the kind table, and a structured
-   http(s) `url` maps to `webfetch`. File paths outside the session cwd assert
-   `external_directory` for the parent-directory glob before the action.
+   `name`), preferring `file_path` when only one alias is present and denying
+   conflicting non-equal aliases; unknown tools fall back to the kind table,
+   and a structured http(s) `url` maps to `webfetch`. File paths outside the
+   session cwd (including paths inside cwd whose symlink target resolves
+   outside) assert `external_directory` for the parent-directory glob before
+   the action.
    Every assert uses `save: []` and one-time-only answers; anything else is
    denied without asking. Deleted OpenCode sessions dispose their Vibe
    session immediately.
@@ -238,7 +241,9 @@ either streams the install/upgrade command as the reply and spawns nothing.
   `agents.spawn`, which is never sent through the ACP permission bridge), so
   the bridged `mcp_opencode_host.subagent` is the only delegation path. The
   override still applies when the bridge cannot start, preventing an invisible
-  internal fallback; standalone Vibe CLI use is unaffected.
+  internal fallback, and activation emits a combined notice that the bridge is
+  unavailable and internal Vibe subagents remain disabled; standalone Vibe CLI
+  use is unaffected.
   Background subagent results arrive as wakes (committed ids persisted,
   replays refused); a message typed mid-turn steers (cancels) the live
   turn - a steer withdrawn from the inbox before the turn is accepted
@@ -345,9 +350,11 @@ either streams the install/upgrade command as the reply and spawns nothing.
   user skill folders). The skill tells Vibe which bridged
   `mcp_opencode_host` tools to prefer (`todowrite`, `skill`, `question` when
   bridged, `subagent`) and how to delegate with `subagent` (host-native
-  spawning only while advertised, never Vibe's internal agents namespace,
-  background execution, no polling, exact `provider/model` or
-  `provider/model#variant`). When the host skill registry API is absent,
+  spawning while configured and advertised, never Vibe's internal agents
+  namespace in that mode; when host subagents are not configured, Vibe's
+  internal subagent tools remain the normal delegation path; background
+  execution, no polling, exact `provider/model` or `provider/model#variant`).
+  When the host skill registry API is absent,
   activation continues and one `skill.disabled` notice is logged.
 - **Settings live in `vibe-agent.json`** (global OpenCode config dir:
   `OPENCODE_CONFIG_DIR`, else `XDG_CONFIG_HOME/opencode`, else

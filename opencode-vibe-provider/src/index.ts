@@ -137,10 +137,21 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
       // using it. Vibe's environment config layer outranks user and project
       // config.toml; turning this feature off removes Vibe's internal agent
       // tools from the runtime while the host subagent stays advertised.
+      const subagentAdvertised =
+        Array.isArray(options.hostTools) && options.hostTools.includes("subagent");
       const providerEnv: Readonly<Record<string, string>> | undefined =
-        Array.isArray(options.hostTools) && options.hostTools.includes("subagent")
-          ? { VIBE_ENABLE_SUBAGENTS: "false" }
-          : undefined;
+        subagentAdvertised ? { VIBE_ENABLE_SUBAGENTS: "false" } : undefined;
+      const reportBridgeUnavailable = (detail: string): void => {
+        if (!subagentAdvertised) {
+          notifier.warn(detail);
+          return;
+        }
+        notifier.warn(
+          `${detail} Vibe internal subagents remain disabled (VIBE_ENABLE_SUBAGENTS=false) ` +
+            `because hostTools includes "subagent", so subagent delegation is unavailable ` +
+            "until the bridge starts (fail-closed).",
+        );
+      };
       for (const warning of [...fileResult.warnings, ...resolved.warnings]) {
         notifier.warn(warning);
       }
@@ -270,7 +281,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
             {
               binary: resolution.binary,
               script: fileURLToPath(new URL("./bridge.mjs", import.meta.url)),
-              onDisabled: (message) => notifier.warn(message),
+              onDisabled: (message) => reportBridgeUnavailable(message),
             },
             {
               onHello: (sessionID, transport) =>
@@ -283,7 +294,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
             },
           );
         } else {
-          notifier.warn(resolution.detail);
+          reportBridgeUnavailable(resolution.detail);
         }
       }
 

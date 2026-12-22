@@ -46,12 +46,27 @@ const SETTLED_HISTORY_LIMIT = 128;
 /** How many streamed tool-call details are kept to enrich sparse permission requests. */
 const TOOL_CALL_CACHE_LIMIT = 512;
 
+/** Per-entry cap for cached `rawInput`; larger payloads are not retained. */
+const TOOL_CALL_RAW_INPUT_MAX_BYTES = 64 * 1024;
+
 /** Details a `session/update` tool_call notification carried for one tool call. */
 interface CachedToolCall {
   title?: string;
   name?: string;
   kind?: string;
   rawInput?: unknown;
+  sequence: number;
+}
+
+function cloneBoundedRawInput(value: unknown): { readonly value: unknown } | null {
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized === undefined) return null;
+    if (Buffer.byteLength(serialized, "utf8") > TOOL_CALL_RAW_INPUT_MAX_BYTES) return null;
+    return { value: JSON.parse(serialized) as unknown };
+  } catch {
+    return null;
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -113,7 +128,9 @@ export class PermissionManager {
   private readonly listeners = new Set<PermissionManagerListener>();
   private readonly pending = new Map<string, PendingRecord>();
   private readonly settled = new Map<string, PermissionOutcome>();
-  private readonly toolCalls = new Map<string, CachedToolCall>();
+  private readonly toolCalls = new Map<string, Map<string, CachedToolCall>>();
+  private toolCallSequence = 0;
+  private toolCallCount = 0;
   private counter = 0;
 
   constructor(options: PermissionManagerOptions = {}) {
@@ -168,8 +185,13 @@ export class PermissionManager {
     const toolCallId = nonEmptyString(record["toolCallId"]);
     if (toolCallId === undefined) return;
 
-    const key = this.toolCallKey(sessionId, toolCallId);
-    const next: CachedToolCall = { ...(this.toolCalls.get(key) ?? {}) };
+    let sessionCalls = this.toolCalls.get(sessionId);
+    if (sessionCalls === undefined) {
+      sessionCalls = new Map<string, CachedToolCall>();
+      this.toolCalls.set(sessionId, sessionCalls);
+    }
+    const previous = sessionCalls.get(toolCallId);
+    const next: CachedToolCall = { ...(previous ?? {}), sequence: 0 };
     const title = nonEmptyString(record["title"]);
     if (title !== undefined) next.title = title;
     const kind = nonEmptyString(record["kind"]);
@@ -179,17 +201,77 @@ export class PermissionManager {
     const name = metaToolName ?? nonEmptyString(record["name"]);
     if (name !== undefined) next.name = name;
     if (record["rawInput"] !== undefined && record["rawInput"] !== null) {
-      next.rawInput = record["rawInput"];
+      const cloned = cloneBoundedRawInput(record["rawInput"]);
+      if (cloned !== null) {
+        next.rawInput = cloned.value;
+      } else {
+        // Oversized or unserializable input is dropped rather than retained;
+        // a later sparse request then fails closed instead of using stale data.
+        delete next.rawInput;
+      }
     }
+    next.sequence = (this.toolCallSequence += 1);
+    if (previous === undefined) this.toolCallCount += 1;
+    // Refresh insertion order within the session map.
+    sessionCalls.delete(toolCallId);
+    sessionCalls.set(toolCallId, next);
+    while (this.toolCallCount > TOOL_CALL_CACHE_LIMIT && this.evictOldestToolCall()) {
+      // Evict globally oldest entries until the bound holds.
+    }
+  }
 
-    // Refresh insertion order so the oldest entry is evicted first.
-    this.toolCalls.delete(key);
-    this.toolCalls.set(key, next);
-    while (this.toolCalls.size > TOOL_CALL_CACHE_LIMIT) {
-      const oldest = this.toolCalls.keys().next();
-      if (oldest.done === true) break;
-      this.toolCalls.delete(oldest.value);
+  /**
+   * Drops cached tool-call details for one session, or every session when
+   * `sessionId` is omitted (turn settlement, cancellation, session close).
+   */
+  clearToolCalls(sessionId?: string): void {
+    if (sessionId === undefined) {
+      this.toolCalls.clear();
+      this.toolCallCount = 0;
+      return;
     }
+    const sessionCalls = this.toolCalls.get(sessionId);
+    if (sessionCalls === undefined) return;
+    this.toolCallCount -= sessionCalls.size;
+    if (this.toolCallCount < 0) this.toolCallCount = 0;
+    this.toolCalls.delete(sessionId);
+  }
+
+  private evictOldestToolCall(): boolean {
+    let oldestSession: string | undefined;
+    let oldestToolCallId: string | undefined;
+    let oldestSequence = Number.POSITIVE_INFINITY;
+    for (const [sessionId, sessionCalls] of this.toolCalls) {
+      for (const [toolCallId, entry] of sessionCalls) {
+        if (entry.sequence < oldestSequence) {
+          oldestSequence = entry.sequence;
+          oldestSession = sessionId;
+          oldestToolCallId = toolCallId;
+        }
+      }
+    }
+    if (oldestSession === undefined || oldestToolCallId === undefined) return false;
+    const sessionCalls = this.toolCalls.get(oldestSession);
+    if (sessionCalls === undefined) return false;
+    if (sessionCalls.delete(oldestToolCallId)) {
+      this.toolCallCount -= 1;
+    }
+    if (sessionCalls.size === 0) this.toolCalls.delete(oldestSession);
+    return true;
+  }
+
+  private takeCachedToolCall(
+    sessionId: string,
+    toolCallId: string,
+  ): CachedToolCall | undefined {
+    const sessionCalls = this.toolCalls.get(sessionId);
+    if (sessionCalls === undefined) return undefined;
+    const cached = sessionCalls.get(toolCallId);
+    if (cached === undefined) return undefined;
+    sessionCalls.delete(toolCallId);
+    this.toolCallCount -= 1;
+    if (sessionCalls.size === 0) this.toolCalls.delete(sessionId);
+    return cached;
   }
 
   /**
@@ -253,6 +335,9 @@ export class PermissionManager {
     for (const record of records) {
       this.finish(record, { kind: "cancelled" });
     }
+    // A cancelled turn cannot issue further permission requests for the
+    // tool calls it streamed; drop the per-session enrichment cache.
+    this.clearToolCalls();
     this.logger?.info("cancelled pending permission requests", {
       reason,
       count: records.length,
@@ -282,27 +367,36 @@ export class PermissionManager {
     return record.promise;
   }
 
-  private toolCallKey(sessionId: string, toolCallId: string): string {
-    return `${sessionId}\u0000${toolCallId}`;
-  }
-
   private buildPending(params: RequestPermissionRequest): PendingPermission {
     const rawToolCall = asRecord(params.toolCall) ?? {};
-    const cached = this.toolCalls.get(
-      this.toolCallKey(params.sessionId, params.toolCall.toolCallId),
+    const cached = this.takeCachedToolCall(
+      params.sessionId,
+      params.toolCall.toolCallId,
     );
     const meta = asRecord(rawToolCall["_meta"]);
     const metaToolName = nonEmptyString(meta?.["tool_name"]);
+    const requestToolName = nonEmptyString(rawToolCall["name"]);
+    const requestName = metaToolName ?? requestToolName;
+    const requestTitle = nonEmptyString(params.toolCall.title);
+    const requestKind = nonEmptyString(params.toolCall.kind);
     const requestRawInput = rawToolCall["rawInput"];
+    const cachedRawInput =
+      requestName !== undefined &&
+      cached?.name !== undefined &&
+      requestName !== cached.name
+        ? undefined
+        : cached?.rawInput;
     const rawInput =
       requestRawInput !== undefined && requestRawInput !== null
         ? requestRawInput
-        : cached?.rawInput;
+        : cachedRawInput;
     const toolCall: PermissionToolCallSummary = {
       toolCallId: toToolCallId(params.toolCall.toolCallId),
-      title: params.toolCall.title ?? cached?.title ?? params.toolCall.toolCallId,
-      name: params.toolCall.name ?? metaToolName ?? cached?.name ?? null,
-      kind: params.toolCall.kind ?? cached?.kind ?? "other",
+      title: requestTitle ?? cached?.title ?? params.toolCall.toolCallId,
+      // `_meta.tool_name` is the normalized runtime name and wins over the
+      // top-level display `name`, matching observeUpdate().
+      name: requestName ?? cached?.name ?? null,
+      kind: requestKind ?? cached?.kind ?? "other",
       ...(rawInput === undefined ? {} : { rawInput }),
     };
     const options = params.options.map((option) => ({
