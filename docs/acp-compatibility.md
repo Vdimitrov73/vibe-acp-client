@@ -251,8 +251,8 @@ instruction and the override hint. See the same transcript.
 
 ### 8.3 Gaps
 
-- No live interactive prompt against the real harness has been run (requires
-  explicit authorization and is billable).
+- Live real-harness prompts are not part of CI (they require explicit
+  authorization and are billable); manual runs are recorded in `docs/qa/`.
 - `session/resume`, `session/delete` and `set_session_mode` are not
   implemented. (`session/fork` and `session/set_config_option` are
   implemented; see the corrected 1.1 rows, updated 2026-12-13.)

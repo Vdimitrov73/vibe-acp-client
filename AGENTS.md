@@ -11,7 +11,7 @@ OpenCode provider plugin, `docs/vibe-provider.md`.
 Distribution is dual install: recommended npm plugin installation for users,
 and a Git source checkout with `npm run setup` for development. Both
 `vibe-acp-client` and `opencode-vibe-provider` are public packages; the
-provider depends on `vibe-acp-client` by caret semver (`^0.5.6`) resolved from
+provider depends on `vibe-acp-client` by caret semver (`^0.5.7`) resolved from
 the npm registry. There is no automated publish workflow. See
 `docs/distribution.md`.
 
@@ -135,7 +135,7 @@ npm run typecheck
 npm test                 # unit, fake-agent integration and loading suites
 ```
 
-It resolves the root through `"vibe-acp-client": "^0.5.6"` from the npm
+It resolves the root through `"vibe-acp-client": "^0.5.7"` from the npm
 registry. For a source checkout, `scripts/setup-source.mjs` overlays a freshly
 packed local root tarball over the provider's `node_modules/vibe-acp-client`
 copy with `--no-save --ignore-scripts`, preserving the locked dependency
@@ -155,7 +155,8 @@ the root first so the overlay includes the fresh `dist/`.
 
 ## Known gaps (do not pretend they are done)
 
-- No live multi-turn session against the real harness has run.
+- Live real-harness turns are not part of CI (billable); they were run manually
+  in December 2026 (`docs/qa/`).
 - `session/resume`, `session/delete` and `set_session_mode` are not
   implemented. `session/fork` (capability-gated, `SessionManager.fork`)
   and generic `session/set_config_option` (`SessionManager.setConfigOption`,

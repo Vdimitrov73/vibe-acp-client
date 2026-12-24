@@ -690,20 +690,31 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
       })();
       return async () => {
         stopped = true;
-        await skillRegistration?.dispose().catch(() => undefined);
-        await rpcRegistration?.dispose().catch(() => undefined);
-        await contextRegistration.dispose();
-        await bridge?.stop().catch(() => undefined);
-        await titleRegistration.dispose();
-        await retryRegistration.dispose();
-        await compactionRegistration.dispose();
-        await sessionRegistration.dispose();
-        await sdkRegistration.dispose();
-        await providerRegistration.dispose();
-        retireGeneration(generation, sessions);
-        await sessions.disposeAll();
-        await turnTrace.flush().catch(() => undefined);
-        detachGuard();
+        // Each step is isolated: one rejecting dispose() must not skip the
+        // session teardown or the reap-guard detach that follow it.
+        const step = async (run: () => unknown): Promise<void> => {
+          try {
+            await run();
+          } catch (error) {
+            notifier.warn(
+              `vibe-agent: a teardown step failed (${error instanceof Error ? error.message : String(error)})`,
+            );
+          }
+        };
+        await step(() => skillRegistration?.dispose());
+        await step(() => rpcRegistration?.dispose());
+        await step(() => contextRegistration.dispose());
+        await step(() => bridge?.stop());
+        await step(() => titleRegistration.dispose());
+        await step(() => retryRegistration.dispose());
+        await step(() => compactionRegistration.dispose());
+        await step(() => sessionRegistration.dispose());
+        await step(() => sdkRegistration.dispose());
+        await step(() => providerRegistration.dispose());
+        await step(() => retireGeneration(generation, sessions));
+        await step(() => sessions.disposeAll());
+        await step(() => turnTrace.flush());
+        await step(() => detachGuard());
       };
     },
   });

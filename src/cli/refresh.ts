@@ -35,6 +35,8 @@ export function providerCatalogCachePath(
 export interface RefreshCatalogResult {
   readonly cachePath: string;
   readonly removed: boolean;
+  /** Set when the cache exists but could not be removed. */
+  readonly error?: string;
 }
 
 export function refreshProviderCatalogCache(options: {
@@ -49,8 +51,12 @@ export function refreshProviderCatalogCache(options: {
   if (existed) {
     try {
       rmSync(cachePath, { force: true });
-    } catch {
-      return { cachePath, removed: false };
+    } catch (error) {
+      return {
+        cachePath,
+        removed: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
     }
   }
   return { cachePath, removed: existed };

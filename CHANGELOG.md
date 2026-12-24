@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.7] - 2026-12-23
+
+### Security
+
+- Provider notices are now redacted before they reach stderr, the log file or
+  RPC. The log file and session store are written owner-only (`0600`) on POSIX.
+
+### Fixed
+
+- A failing `dispose()` during plugin unload no longer skips session teardown.
+- `--refresh-catalog` reports a failed removal and exits 1.
+
 ## [0.5.6] - 2026-12-21
 
 ### Fixed
