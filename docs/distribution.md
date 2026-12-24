@@ -13,11 +13,11 @@ Distribution is dual-mode around the OpenCode provider plugin:
 
 The repository names and publishes its packages consistently:
 
-- Root package: `vibe-acp-client` at version `0.5.6`, public on npm (no
+- Root package: `vibe-acp-client` at version `0.5.7`, public on npm (no
   `"private": true`), with repository, homepage and issue URLs under
   `https://gitlab.com/vdimitrov_73/vibe-acp-client`.
-- Provider package: `opencode-vibe-provider` at version `0.5.6`, public (no
-  `"private": true`), with `"vibe-acp-client": "^0.5.6"` resolved from the npm
+- Provider package: `opencode-vibe-provider` at version `0.5.7`, public (no
+  `"private": true`), with `"vibe-acp-client": "^0.5.7"` resolved from the npm
   registry and the same GitLab repository, homepage and issue URLs.
 - GitHub is a mirror of the primary GitLab repository; references use the same
   repository name, `vibe-acp-client`.
@@ -41,7 +41,7 @@ no `opencode-vibe-provider/.npmrc` in the published layout.
 The root manifest carries the metadata npm consumers need:
 
 - `name`: `vibe-acp-client`
-- `version`: `0.5.6`
+- `version`: `0.5.7`
 - `repository`: `git+https://gitlab.com/vdimitrov_73/vibe-acp-client.git`
 - `homepage`: `https://gitlab.com/vdimitrov_73/vibe-acp-client#readme`
 - `bugs`: `https://gitlab.com/vdimitrov_73/vibe-acp-client/-/issues`
@@ -60,7 +60,7 @@ directory, environment variable or router symbol is kept.
 The provider manifest carries matching publication metadata:
 
 - `name`: `opencode-vibe-provider`
-- `version`: `0.5.6`
+- `version`: `0.5.7`
 - `repository`: `git+https://gitlab.com/vdimitrov_73/vibe-acp-client.git`
 - `homepage`: `https://gitlab.com/vdimitrov_73/vibe-acp-client#readme`
 - `bugs`: `https://gitlab.com/vdimitrov_73/vibe-acp-client/-/issues`
@@ -68,7 +68,7 @@ The provider manifest carries matching publication metadata:
 - `keywords`: `opencode`, `mistral`, `vibe`, `agent-client-protocol`, `acp`,
   `provider`, `plugin`
 - `engines.node`: `>=22.19.0`
-- `dependencies.vibe-acp-client`: `^0.5.6`
+- `dependencies.vibe-acp-client`: `^0.5.7`
 - `bin`: `{"vibe-provider-trace": "./dist/trace-cli.js"}`
 - `exports`: `.` -> `./dist/index.js`, `./tui` -> `./dist/tui.js`,
   `./trace` -> `./dist/trace-status.js`
@@ -77,7 +77,7 @@ The provider manifest carries matching publication metadata:
 The provider tarball ships the compiled plugin `dist/`, including the thinking
 and trace modules, the `dist/trace-cli.js` bin entry, the host-tools bridge
 script `dist/bridge.mjs`, the bundled host-tools skill, `README.md`, `LICENSE`
-and `NOTICE`. It resolves `vibe-acp-client@0.5.6` from
+and `NOTICE`. It resolves `vibe-acp-client@0.5.7` from
 `https://registry.npmjs.org`.
 
 ## Version and manifest gates
@@ -96,7 +96,7 @@ the user-facing docs name the current version, so an old install or clone
 instruction fails CI. It verifies package identities, that neither package is private, that the
 provider dependency is a caret semver range satisfied by the root version and
 the locked facade version, and that the provider lock's facade tarball resolves
-from `https://registry.npmjs.org/vibe-acp-client/-/vibe-acp-client-0.5.6.tgz`.
+from `https://registry.npmjs.org/vibe-acp-client/-/vibe-acp-client-0.5.7.tgz`.
 Release tags matching `^v\d+\.\d+\.\d+$` must equal `v<version>`.
 
 `npm run audit:mandate` (`scripts/audit-mandate.mjs`) checks the root and
@@ -113,7 +113,7 @@ or lockfile:
 
 1. Root `npm ci` and `npm run build`.
 2. Pack the freshly built root tarball to a temporary directory.
-3. Provider `npm ci` (resolves `vibe-acp-client@^0.5.6` from the npm registry)
+3. Provider `npm ci` (resolves `vibe-acp-client@^0.5.7` from the npm registry)
    and `npm run build`.
 4. Install the local root tarball over the provider's
    `node_modules/vibe-acp-client` copy with `--no-save --ignore-scripts`,
@@ -126,7 +126,7 @@ will load the plugin.
 ## Windows and WSL packaging notes
 
 On Windows, run setup with the Node/npm of the Windows OpenCode runtime. The
-provider resolves its `vibe-acp-client@^0.5.6` dependency from the npm registry
+provider resolves its `vibe-acp-client@^0.5.7` dependency from the npm registry
 as a normal package copy. For a source checkout, setup replaces that copy with a
 real directory from the local root tarball. If an older tree still contains a
 `node_modules` symlink or stale local copy, remove the provider's `node_modules`
@@ -146,7 +146,7 @@ and re-run setup (or `npm ci`), and restart OpenCode. Details are in
   agent;
 - the provider tarball installs independently in a clean temp directory with
   `npm install --omit=dev --ignore-scripts`, pulls
-  `vibe-acp-client@0.5.6` from `https://registry.npmjs.org`, resolves the
+  `vibe-acp-client@0.5.7` from `https://registry.npmjs.org`, resolves the
   installed facade as a package copy, and imports the provider default export
   cleanly.
 
