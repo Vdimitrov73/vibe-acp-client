@@ -621,6 +621,7 @@ export async function createVibeAgent(
 
 /** Plugin-safe global guard: one `exit` reap, no signal handlers, no exitCode. */
 export { installReapOnlyGuard } from "../process/index.js";
+export { SecretRedactor } from "../logging/redact.js";
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

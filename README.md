@@ -215,7 +215,7 @@ npm run setup
 1. `npm ci` and `npm run build` in the repository root (installs root
    dependencies and compiles the shared facade and diagnostic CLI).
 2. Packs the freshly built root package into a temporary directory.
-3. `npm ci` and `npm run build` in `opencode-vibe-provider/` (installs provider
+3. `npm ci` in `opencode-vibe-provider/` (installs provider
    dependencies, including the published `vibe-acp-client@^0.5.6` semver
    dependency from the npm registry).
 4. Installs the freshly packed local root tarball over the provider's
@@ -223,6 +223,7 @@ npm run setup
    `--no-save --ignore-scripts`, so the checkout always runs its own local
    root code without modifying either committed manifest or lockfile while
    preserving the locked dependency versions.
+5. `npm run build` in `opencode-vibe-provider/`.
 
 The two-package layout is intentional; there are no npm workspaces. Build the
 root first and re-run the provider install after every root rebuild so the

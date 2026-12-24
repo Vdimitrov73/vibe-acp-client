@@ -46,6 +46,10 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     const refreshed = refreshProviderCatalogCache();
     process.stdout.write(`${TOOL_NAME} --refresh-catalog\n`);
     process.stdout.write(`cache: ${refreshed.cachePath}\n`);
+    if (refreshed.error !== undefined) {
+      process.stdout.write(`result: failed (${refreshed.error})\n`);
+      return 1;
+    }
     process.stdout.write(`result: ${refreshed.removed ? "removed" : "already absent"}\n`);
     return 0;
   }

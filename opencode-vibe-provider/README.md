@@ -157,13 +157,14 @@ npm run setup
 1. Root: `npm ci` and `npm run build` (installs dependencies, builds the shared
    facade and diagnostic CLI).
 2. Packs the freshly built root package into a temporary directory.
-3. Provider: `npm ci` and `npm run build` (installs dependencies, including the
+3. Provider: `npm ci` (installs dependencies, including the
    published `vibe-acp-client@^0.5.6` semver dependency from the npm registry).
 4. Installs the freshly packed local root tarball over the provider's
    `node_modules/vibe-acp-client` copy with
    `--no-save --ignore-scripts`, so the checkout always runs its own root code
    without modifying manifests or lockfiles while preserving the locked
    dependency versions.
+5. Provider: `npm run build`.
 
 Always build the root first so the local tarball overlay contains the latest
 `dist/`.

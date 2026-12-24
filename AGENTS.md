@@ -155,7 +155,8 @@ the root first so the overlay includes the fresh `dist/`.
 
 ## Known gaps (do not pretend they are done)
 
-- No live multi-turn session against the real harness has run.
+- Live real-harness turns are not part of CI (billable); they were run manually
+  in December 2026 (`docs/qa/`).
 - `session/resume`, `session/delete` and `set_session_mode` are not
   implemented. `session/fork` (capability-gated, `SessionManager.fork`)
   and generic `session/set_config_option` (`SessionManager.setConfigOption`,

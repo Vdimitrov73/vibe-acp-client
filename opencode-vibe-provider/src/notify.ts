@@ -13,6 +13,7 @@
 
 import {
   appendFileSync,
+  chmodSync,
   mkdirSync,
   renameSync,
   statSync,
@@ -20,6 +21,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { SecretRedactor } from "vibe-acp-client/vibe";
 
 export type NoticeLevel = "info" | "warning" | "error";
 
@@ -48,6 +50,7 @@ export function logDirectory(
 export class ProviderLog {
   private disabled = false;
   private rotationNoted = false;
+  private modeTightened = false;
   private readonly dir: string;
 
   constructor(
@@ -90,7 +93,16 @@ export class ProviderLog {
         }
       }
       const record = `${new Date().toISOString()} [${process.pid}] [vibe-agent] ${line.replace(/\n/g, "\\n")}\n`;
-      appendFileSync(file, record, "utf8");
+      appendFileSync(file, record, { encoding: "utf8", mode: 0o600 });
+      // `mode` only applies on creation: tighten a log left by an older version.
+      if (!this.modeTightened) {
+        this.modeTightened = true;
+        try {
+          chmodSync(file, 0o600);
+        } catch {
+          // Filesystems without POSIX modes keep logging.
+        }
+      }
     } catch {
       this.disabled = true;
       try {
@@ -119,6 +131,7 @@ export class Notifier {
   private readonly entries: NoticeEntry[] = [];
   private sink: NoticeSink | undefined;
   private readonly log: ProviderLog;
+  private readonly redactor = new SecretRedactor();
 
   constructor(log: ProviderLog = new ProviderLog()) {
     this.log = log;
@@ -133,8 +146,10 @@ export class Notifier {
     return [...this.entries];
   }
 
-  notice(level: NoticeLevel, message: string): void {
+  notice(level: NoticeLevel, raw: string): void {
     try {
+      // Redact once, before any surface (stderr, file, RPC) sees the text.
+      const message = String(this.redactor.redact(raw));
       const key = `${level}\u0000${message}`;
       if (this.seen.has(key)) return;
       if (this.seen.size >= SEEN_LIMIT) {

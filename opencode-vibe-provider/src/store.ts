@@ -403,7 +403,7 @@ export class FileSessionStore implements SessionStore {
       const serialized = serializeBounded(merged);
       const tmp = `${this.path}.${process.pid}.${randomUUID()}.tmp`;
       try {
-        writeFileSync(tmp, serialized, "utf8");
+        writeFileSync(tmp, serialized, { encoding: "utf8", mode: 0o600 });
         renameStoreFile(
           tmp,
           this.path,
