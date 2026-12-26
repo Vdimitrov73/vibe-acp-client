@@ -55,7 +55,7 @@ provider package next to any existing plugins, and restart OpenCode:
 ```
 
 The optional diagnostic CLI can be run with
-`npx vibe-acp-client@0.5.7 --check` without a global install.
+`npx vibe-acp-client@0.5.8 --check` without a global install.
 
 ### Source checkout
 
@@ -65,7 +65,7 @@ cd opencode-vibe-provider
 npm test         # headless verification
 ```
 
-The provider depends on the published `vibe-acp-client@^0.5.7` package.
+The provider depends on the published `vibe-acp-client@^0.5.8` package.
 `scripts/setup-source.mjs` packs the freshly built local root tarball and
 installs it over the provider's `node_modules/vibe-acp-client` copy with
 `--no-save --ignore-scripts`, so a source checkout always runs its own root
@@ -397,7 +397,9 @@ either streams the install/upgrade command as the reply and spawns nothing.
   event loop until the save completes or fails closed. The synchronous
   read/merge/write/rename sequence is retained for atomicity; a smaller
   asynchronous redesign was not justified without evidence of real lock
-  contention.
+  contention. Sharing one `vibe-agent-sessions.json` across multiple
+  concurrent OpenCode processes (for example, the Desktop app plus
+  `opencode serve`) is not yet coordinated and is tracked for `0.5.9`.
 - **Allowance gate (Phase 2, see Trust boundary).** Before the first
   prompt of a session (and after model changes) the provider reads
   `_identity/read` + `_account/read` and fails closed unless the account

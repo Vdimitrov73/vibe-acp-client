@@ -1,6 +1,6 @@
 {
   "name": "vibe-acp-client",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "description": "Headless diagnostic client and shared ACP facade for the official Mistral Vibe harness (vibe-acp); interactive sessions via the opencode-vibe-provider plugin.",
   "repository": {
     "type": "git",

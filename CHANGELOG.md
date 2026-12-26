@@ -4,6 +4,40 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.8] - 2026-12-26
+
+### Security
+
+- Bridged host-tool call ids now include random bytes to avoid collisions
+  across sessions and generations, and each bridge open carries a fresh nonce
+  in its descriptor arguments.
+
+### Fixed
+
+- A second bridged host-tool call in the same logical turn (including after a
+  parked call resumes) is refused with an `isError` result instead of parking
+  against a closed stream.
+- A pre-dispatch abort after the inflight marker is persisted clears the
+  marker and keeps the session usable rather than leaving it unverified.
+- A `ConfigOptionRejectedError` while resetting a pinned agent or selecting a
+  model restarts once with a fresh seeded Vibe session and a warning notice
+  instead of failing the turn.
+- Steered follow-up prompts after a parked continuation persist a fresh
+  `InflightRecord` before dispatch, clear it on settlement, and keep it on
+  unknown failure.
+- Already-delivered background wake ids are dropped with a warning while the
+  rest of the turn proceeds, instead of refusing the whole request.
+- Revert and same-session fork operations are serialized with the session
+  queue; `session.revert.cleared` drops the staged cut and forces a fresh
+  seed; compaction will not stage catch-up history while a fork or revert cut
+  is pending.
+
+### Known limitations
+
+- Sharing one `vibe-agent-sessions.json` across multiple concurrent OpenCode
+  processes (for example the Desktop app plus `opencode serve`) is not yet
+  coordinated and is tracked for `0.5.9`.
+
 ## [0.5.7] - 2026-12-23
 
 ### Security

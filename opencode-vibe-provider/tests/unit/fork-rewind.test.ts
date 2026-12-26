@@ -248,6 +248,152 @@ describe("foreign catch-up (R16)", () => {
   });
 });
 
+describe("lineage operations share the per-session queue (Check 5)", () => {
+  async function flushMicrotasks(): Promise<void> {
+    for (let i = 0; i < 50; i += 1) await Promise.resolve();
+  }
+
+  async function seededWithHeldTurn() {
+    const config = { chunks: ["ok"], replayUserTexts: ["one", "two", "three"] };
+    const stub = makeStubCreateAgent(config);
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+    });
+    registries.push(registry);
+    await registry.run(input("ses-1", [user("one"), user("two")]));
+    await registry.run(input("ses-1", [user("one"), user("two"), user("three")]));
+    registry.observeContext("ses-1", snapshot);
+    (config as { holdRunTask?: boolean }).holdRunTask = true;
+    const running = registry.run(
+      input("ses-1", [user("one"), user("two"), user("three"), user("four")]),
+    );
+    await viWaitFor(() => expect(stub.calls.prompts).toHaveLength(3));
+    return { stub, registry, running };
+  }
+
+  it("queues applyRevert behind a live turn", async () => {
+    const { stub, registry, running } = await seededWithHeldTurn();
+    const reverting = registry.applyRevert("ses-1", "u3");
+    await flushMicrotasks();
+    expect(stub.calls.rewinds).toEqual([]);
+    stub.calls.releaseRunTask?.();
+    await running;
+    await reverting;
+    expect(stub.calls.rewinds).toEqual(["replay-1"]);
+  });
+
+  it("queues same-session applyFork behind a live turn", async () => {
+    const { stub, registry, running } = await seededWithHeldTurn();
+    const forking = registry.applyFork("ses-1", { type: "through", messageID: "u2" });
+    await flushMicrotasks();
+    expect(stub.calls.forks).toEqual([]);
+    stub.calls.releaseRunTask?.();
+    await running;
+    await forking;
+    expect(stub.calls.forks).toEqual(["replay-0"]);
+  });
+
+  it("serializes overlapping applyReverts", async () => {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      replayUserTexts: ["one", "two", "three"],
+    });
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let markFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve;
+    });
+    let rewinds = 0;
+    const createAgent = async (
+      options: Parameters<typeof stub.createAgent>[0],
+    ) => {
+      const agent = await stub.createAgent(options);
+      return new Proxy(agent, {
+        get(target, prop, receiver) {
+          if (prop === "rewindTo") {
+            return async (...args: unknown[]) => {
+              rewinds += 1;
+              if (rewinds === 1) {
+                markFirstStarted();
+                await firstGate;
+              }
+              return (target as unknown as {
+                rewindTo: (...a: unknown[]) => Promise<void>;
+              }).rewindTo(...args);
+            };
+          }
+          return Reflect.get(target, prop, receiver) as unknown;
+        },
+      });
+    };
+    const registry = new SessionRegistry({
+      createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+    });
+    registries.push(registry);
+    await registry.run(input("ses-1", [user("one"), user("two")]));
+    await registry.run(input("ses-1", [user("one"), user("two"), user("three")]));
+    registry.observeContext("ses-1", snapshot);
+
+    const first = registry.applyRevert("ses-1", "u3");
+    await firstStarted;
+    const second = registry.applyRevert("ses-1", "u2");
+    await flushMicrotasks();
+    expect(rewinds).toBe(1);
+    releaseFirst();
+    await Promise.all([first, second]);
+    expect(rewinds).toBe(2);
+  });
+});
+
+describe("compaction with pending lineage cuts (Check 5)", () => {
+  const delivered = [
+    { role: "user" as const, content: [{ type: "text" as const, text: "one" }] },
+    { role: "user" as const, content: [{ type: "text" as const, text: "two" }] },
+    { role: "user" as const, content: [{ type: "text" as const, text: "three" }] },
+  ];
+
+  for (const kind of ["revert", "fork"] as const) {
+    it(`marks history unplaced when compaction runs with a pending ${kind} cut`, async () => {
+      const stub = makeStubCreateAgent({
+        chunks: ["ok"],
+        replayUserTexts: ["one", "two", "three"],
+      });
+      const reasons: string[] = [];
+      const registry = new SessionRegistry({
+        createAgent: stub.createAgent,
+        idleTimeoutMs: 20,
+        prestart: false,
+        trace: { record: (entry) => reasons.push(entry.reason) },
+      });
+      registries.push(registry);
+      await registry.run(input("ses-1", [user("one"), user("two")]));
+      await registry.run(input("ses-1", [user("one"), user("two"), user("three")]));
+      registry.observeContext("ses-1", snapshot);
+      await viWaitFor(() => expect(stub.calls.disposed).toBe(1));
+      if (kind === "revert") {
+        await registry.applyRevert("ses-1", "u3");
+      } else {
+        await registry.applyFork("ses-1", { type: "through", messageID: "u2" });
+      }
+      // Matches the delivered prefix exactly, so without the pending-cut
+      // guard compaction would clear unplaced and let the undone lineage
+      // stay live.
+      registry.observeCompaction("ses-1", delivered);
+      const before = reasons.length;
+      await registry.run(input("ses-1", [user("one"), user("two"), user("three")]));
+      expect(reasons.length).toBe(before + 1);
+      expect(reasons.at(-1)).toBe("rebuilt_history_unplaced");
+    });
+  }
+});
+
 describe("prestart spare elicitation (F1)", () => {
   it("keeps elicitation available on an adopted spare", async () => {
     const stub = makeStubCreateAgent({

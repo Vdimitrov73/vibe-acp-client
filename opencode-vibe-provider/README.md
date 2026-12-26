@@ -130,17 +130,17 @@ configuration.
 
 ## Developer / Source Installation
 
-Clone the `v0.5.7` tag. GitLab is the primary repository:
+Clone the `v0.5.8` tag. GitLab is the primary repository:
 
 ```sh
-git clone --branch v0.5.7 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
+git clone --branch v0.5.8 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
 GitHub is an alternative mirror:
 
 ```sh
-git clone --branch v0.5.7 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
+git clone --branch v0.5.8 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
@@ -158,7 +158,7 @@ npm run setup
    facade and diagnostic CLI).
 2. Packs the freshly built root package into a temporary directory.
 3. Provider: `npm ci` (installs dependencies, including the
-   published `vibe-acp-client@^0.5.7` semver dependency from the npm registry).
+   published `vibe-acp-client@^0.5.8` semver dependency from the npm registry).
 4. Installs the freshly packed local root tarball over the provider's
    `node_modules/vibe-acp-client` copy with
    `--no-save --ignore-scripts`, so the checkout always runs its own root code
@@ -350,7 +350,7 @@ npx vibe-acp-client --check   # or: vibe-acp-client --check (global CLI)
 ```
 
 You can also install the diagnostic CLI globally with
-`npm install -g vibe-acp-client` (append `@0.5.7` to pin this release). From a
+`npm install -g vibe-acp-client` (append `@0.5.8` to pin this release). From a
 source checkout root, run the non-billable diagnostic:
 
 ```sh

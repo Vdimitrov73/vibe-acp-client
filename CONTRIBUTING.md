@@ -19,7 +19,7 @@ npm ci && npm run build
 cd opencode-vibe-provider && npm ci && npm run build
 ```
 
-The provider depends on the published `vibe-acp-client@^0.5.7` package from
+The provider depends on the published `vibe-acp-client@^0.5.8` package from
 the npm registry. For a source checkout, `npm run setup` packs the freshly
 built local root tarball and installs it over the provider's
 `node_modules/vibe-acp-client` copy with `--no-save --ignore-scripts`, so the

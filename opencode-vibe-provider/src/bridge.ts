@@ -206,7 +206,12 @@ export class HostBridge {
       {
         name: BRIDGE_SERVER,
         command: this.options.binary,
-        args: [this.options.script, `--socket=${this.path}`, `--session=${sessionID}`],
+        args: [
+          this.options.script,
+          `--socket=${this.path}`,
+          `--session=${sessionID}`,
+          `--open=${randomBytes(8).toString("hex")}`,
+        ],
         env: [{ name: BRIDGE_TOKEN_ENV, value: this.tokenFor(sessionID) }],
       },
     ];

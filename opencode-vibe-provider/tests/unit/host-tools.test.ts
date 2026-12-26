@@ -10,7 +10,11 @@ afterEach(async () => {
   for (const registry of registries.splice(0)) await registry.disposeAll();
 });
 
-function makeRegistry(stub: ReturnType<typeof makeStubCreateAgent>, replies: Array<{sessionID: string; rpcId: string; result: BridgeResult}>) {
+function makeRegistry(
+  stub: ReturnType<typeof makeStubCreateAgent>,
+  replies: Array<{sessionID: string; rpcId: string; result: BridgeResult}>,
+  onNotice?: (level: string, message: string) => void,
+) {
   const registry = new SessionRegistry({
     createAgent: stub.createAgent,
     idleTimeoutMs: 0,
@@ -20,6 +24,7 @@ function makeRegistry(stub: ReturnType<typeof makeStubCreateAgent>, replies: Arr
       servers: () => [],
       reply: (sessionID, rpcId, result) => replies.push({ sessionID, rpcId, result }),
     },
+    ...(onNotice === undefined ? {} : { onNotice }),
   });
   registries.push(registry);
   return registry;
@@ -59,7 +64,13 @@ describe("host-tools bridge parks (R15)", () => {
     const parkedResult = await first;
     expect(parkedResult.parked).toBe(true);
     expect(parkedResult.stopReason).toBe("tool_calls");
-    expect(parts.some((p) => p.type === "tool-call" && (p as { toolName?: string }).toolName === "subagent")).toBe(true);
+    const parkedCall = parts.find(
+      (part) => part.type === "tool-call" && part.toolName === "subagent",
+    );
+    if (parkedCall === undefined || parkedCall.type !== "tool-call") {
+      throw new Error("missing parked subagent tool call");
+    }
+    const parkId = parkedCall.toolCallId;
     expect(replies.map((r) => r.rpcId)).toEqual(["r0"]);
     expect(replies[0]?.result).toMatchObject({ ok: false, isError: true });
 
@@ -80,7 +91,7 @@ describe("host-tools bridge parks (R15)", () => {
           content: [
             {
               type: "tool-call",
-              toolCallId: "host-1",
+              toolCallId: parkId,
               toolName: "subagent",
               input: JSON.stringify({ task: "x" }),
             } as never,
@@ -91,7 +102,7 @@ describe("host-tools bridge parks (R15)", () => {
           content: [
             {
               type: "tool-result",
-              toolCallId: "host-1",
+              toolCallId: parkId,
               toolName: "subagent",
               output: { type: "text", value: "native result" },
             } as never,
@@ -106,6 +117,39 @@ describe("host-tools bridge parks (R15)", () => {
     // The native result text reached Vibe through the bridge reply.
     const replyText = JSON.stringify(replies.find((r) => r.rpcId === "r1")?.result);
     expect(replyText).toContain("native result");
+  });
+
+  it("uses generation-unique bridged tool-call ids", async () => {
+    const ids: string[] = [];
+    for (const sessionID of ["ses-id-a", "ses-id-b"]) {
+      const replies: Array<{sessionID: string; rpcId: string; result: BridgeResult}> = [];
+      const stub = makeStubCreateAgent({ chunks: ["after"], holdRunTask: true });
+      const registry = makeRegistry(stub, replies);
+      const parts: LanguageModelV3StreamPart[] = [];
+      const running = registry.run({
+        sessionID,
+        cwd: "/tmp/opencode-host-tools",
+        modelId: "fake-model-a",
+        prompt: [user("go")],
+        tools: toolSpecs,
+        onPart: (part) => parts.push(part),
+      });
+      await viWaitFor(() => expect(stub.calls.prompts).toHaveLength(1));
+      registry.handleBridgeCall(sessionID, "r1", "subagent", { task: "x" });
+      const parked = await running;
+      expect(parked.parked).toBe(true);
+      const call = parts.find(
+        (part) => part.type === "tool-call" && part.toolName === "subagent",
+      );
+      if (call === undefined || call.type !== "tool-call") {
+        throw new Error("missing parked tool call");
+      }
+      ids.push(call.toolCallId);
+      stub.calls.releaseRunTask?.();
+    }
+    expect(ids[0]).toMatch(/^host-[0-9a-f]{12}-1$/);
+    expect(ids[1]).toMatch(/^host-[0-9a-f]{12}-1$/);
+    expect(ids[0]).not.toBe(ids[1]);
   });
 
   it("refuses a park on a non-streaming call", async () => {
@@ -296,10 +340,13 @@ describe("host-tools bridge parks (R15)", () => {
     expect(text).not.toContain("retrying");
   });
 
-  it("intersects pending wakes with the request and refuses replays", async () => {
+  it("intersects pending wakes with the request and drops already-delivered ids", async () => {
     const replies: Array<{sessionID: string; rpcId: string; result: BridgeResult}> = [];
+    const notices: Array<{ level: string; message: string }> = [];
     const stub = makeStubCreateAgent({ chunks: ["ok"] });
-    const registry = makeRegistry(stub, replies);
+    const registry = makeRegistry(stub, replies, (level, message) =>
+      notices.push({ level, message }),
+    );
     await registry.run({
       sessionID: "ses-4",
       cwd: "/tmp/opencode-host-tools",
@@ -321,16 +368,20 @@ describe("host-tools bridge parks (R15)", () => {
       tools: toolSpecs,
       wakes: carried,
     });
-    await expect(
-      registry.run({
-        sessionID: "ses-4",
-        cwd: "/tmp/opencode-host-tools",
-        modelId: "fake-model-a",
-        prompt: [user("go"), user("background done")],
-        tools: toolSpecs,
-        wakes: ["wake-1"],
-      }),
-    ).rejects.toThrow(/already delivered/);
+    const continued = await registry.run({
+      sessionID: "ses-4",
+      cwd: "/tmp/opencode-host-tools",
+      modelId: "fake-model-a",
+      prompt: [user("go"), user("background done"), user("follow up")],
+      tools: toolSpecs,
+      wakes: ["wake-1"],
+    });
+    expect(continued.text).toBe("ok");
+    expect(stub.calls.prompts.at(-1)).toBe("follow up");
+    const warnings = notices.filter((notice) => notice.level === "warning");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.message).toContain("dropped");
+    expect(warnings[0]?.message).toContain("already delivered");
   });
 });
 
