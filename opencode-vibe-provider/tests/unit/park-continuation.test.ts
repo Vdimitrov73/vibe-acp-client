@@ -4,6 +4,7 @@ import type { BridgeResult } from "../../src/bridge.js";
 import { CWD_HEADER, VibeLanguageModel } from "../../src/language-model.js";
 import { SessionRegistry, type SessionRunInput } from "../../src/sessions.js";
 import { createSemaphore } from "../../src/semaphore.js";
+import { MemorySessionStore } from "../../src/store.js";
 import { makeStubCreateAgent } from "../helpers/stub-agent.js";
 
 const registries: SessionRegistry[] = [];
@@ -54,6 +55,13 @@ function continuationPrompt(parkId: string): LanguageModelV3Prompt {
       ],
     },
   ];
+}
+
+function continuationPromptWithSteer(
+  parkId: string,
+  text: string,
+): LanguageModelV3Prompt {
+  return [...continuationPrompt(parkId), user(text)];
 }
 
 function makeRegistry(
@@ -249,5 +257,78 @@ describe("continueParked accounting (C2)", () => {
     ]);
     expect(third.content.some((part) => part.type === "text")).toBe(true);
     expect(entryOf(registry, "ses-sem-abort")?.["inflight"]).toBeUndefined();
+  });
+
+  it("refuses a second bridged call in the same logical turn after the first park resumes", async () => {
+    const replies: Array<{ sessionID: string; rpcId: string; result: BridgeResult }> = [];
+    const stub = makeStubCreateAgent({ chunks: ["after"], holdRunTask: true });
+    const registry = makeRegistry(stub, replies);
+    const parkId = await parkFirst(stub, registry, "ses-park-second");
+
+    const continuation = registry.run(
+      runInput("ses-park-second", continuationPrompt(parkId)),
+    );
+    await viWaitFor(() =>
+      expect(replies.some((reply) => reply.rpcId === "r1" && reply.result.ok)).toBe(true),
+    );
+    // active.completion is still held (the resumed turn is live); a second
+    // call in the same logical turn must be refused immediately instead of
+    // parking against the already-closed stream.
+    registry.handleBridgeCall("ses-park-second", "r2", "subagent", { task: "y" });
+    const secondReply = replies.find((reply) => reply.rpcId === "r2");
+
+    stub.calls.releaseRunTask?.();
+    const continued = await continuation;
+    expect(continued.text).toBe("after");
+    expect(secondReply?.result).toMatchObject({ ok: false, isError: true });
+    expect(JSON.stringify(secondReply?.result)).toMatch(
+      /only one bridged call per turn is supported/,
+    );
+  });
+
+  it("persists an inflight marker for a steered follow-up and keeps it on unknown failure", async () => {
+    const replies: Array<{ sessionID: string; rpcId: string; result: BridgeResult }> = [];
+    const stub = makeStubCreateAgent({ chunks: ["after"], holdRunTaskTimes: 2 });
+    const store = new MemorySessionStore();
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      hostTools: ["subagent"],
+      store,
+      bridge: {
+        servers: () => [],
+        reply: (sessionID, rpcId, result) => replies.push({ sessionID, rpcId, result }),
+      },
+    });
+    registries.push(registry);
+    const parkId = await parkFirst(stub, registry, "ses-park-steer");
+
+    const continuation = registry.run(
+      runInput("ses-park-steer", continuationPromptWithSteer(parkId, "steered")),
+    );
+    await viWaitFor(() =>
+      expect(replies.some((reply) => reply.rpcId === "r1" && reply.result.ok)).toBe(true),
+    );
+    // Release the parked turn; its settlement starts the steered follow-up.
+    stub.calls.releaseRunTask?.();
+    await viWaitFor(() => expect(stub.calls.prompts).toHaveLength(2));
+    expect(stub.calls.prompts[1]).toBe("steered");
+
+    const heldRow = store.load().find((row) => row.sessionID === "ses-park-steer");
+    expect(heldRow?.inflight).toBeDefined();
+    expect(heldRow?.inflight?.lastText).toBe("steered");
+    expect(heldRow?.inflight?.messagesBefore).toBe(1);
+    expect(heldRow?.inflight?.seed).toBe(false);
+
+    stub.calls.rejectRunTask?.(new Error("follow exploded"));
+    await expect(continuation).rejects.toThrow(/follow exploded/);
+    const retired = entryOf(registry, "ses-park-steer");
+    expect(retired?.["kind"]).toBe("retired");
+    expect(
+      (retired?.["inflight"] as { lastText?: string } | undefined)?.lastText,
+    ).toBe("steered");
+    const afterRow = store.load().find((row) => row.sessionID === "ses-park-steer");
+    expect(afterRow?.inflight?.lastText).toBe("steered");
   });
 });

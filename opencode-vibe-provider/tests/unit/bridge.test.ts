@@ -144,6 +144,27 @@ describe("HostBridge handshake", () => {
     }
   });
 
+  it("adds a fresh per-open nonce to bridge descriptor args", async () => {
+    const { handlers } = recorder();
+    const bridge = new HostBridge(
+      { binary: "node", script: "/nonexistent/bridge.mjs", name: "nonce01" },
+      handlers,
+    );
+    await bridge.start();
+    try {
+      const openOf = (args: readonly string[] | undefined): string | undefined =>
+        args?.find((arg) => arg.startsWith("--open="));
+      const first = bridge.servers("ses-1")[0];
+      const second = bridge.servers("ses-1")[0];
+      expect(first?.args).toContain("--session=ses-1");
+      expect(openOf(first?.args)).toMatch(/^--open=[0-9a-f]{16}$/);
+      expect(openOf(second?.args)).toMatch(/^--open=[0-9a-f]{16}$/);
+      expect(openOf(first?.args)).not.toBe(openOf(second?.args));
+    } finally {
+      await bridge.stop();
+    }
+  });
+
   it("disables cleanly when the endpoint cannot be bound", async () => {
     const disabled: string[] = [];
     const { handlers } = recorder();

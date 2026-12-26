@@ -33,6 +33,7 @@
  * delivers the swallowed messages ahead of the new ones.
  */
 
+import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import type {
   LanguageModelV3Content,
@@ -356,6 +357,8 @@ interface ActiveTurn {
   onPart?: (part: LanguageModelV3StreamPart) => void;
   streaming: boolean;
   parkedResolve: () => void;
+  /** One bridged host call may park per logical turn. */
+  bridgedParked: boolean;
   deliveredCountBefore: number;
   inflight: InflightRecord;
   deliveredImagesNext: ImageRef[][];
@@ -506,6 +509,10 @@ function delay(ms: number): Promise<void> {
     const timer = setTimeout(resolve, ms);
     timer.unref?.();
   });
+}
+
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
 }
 
 function abortErrorOf(signal: AbortSignal): Error {
@@ -802,6 +809,11 @@ export class SessionRegistry {
   observeCompaction(sessionID: string, messages: readonly CompactMessage[]): void {
     const entry = this.entries.get(sessionID);
     if (entry === undefined) return;
+    if (entry.pendingRevertCut !== undefined || entry.pendingForkCut !== undefined) {
+      entry.behind = [];
+      entry.unplaced = true;
+      return;
+    }
     const pseudo = messages.map((message) => ({
       role: message.role === "user" ? "user" : "assistant",
       content: message.content,
@@ -1043,11 +1055,16 @@ export class SessionRegistry {
       replyError(`vibe-agent: only one bridged call may be outstanding per turn, so ${tool} was refused and nothing ran.`);
       return;
     }
+    if (active.bridgedParked) {
+      replyError(`vibe-agent: only one bridged call per turn is supported, so ${tool.slice(0, 64)} was refused and nothing ran; continue with native tools.`);
+      return;
+    }
     if (!entry.advertTools.some((candidate) => candidate.name === tool)) {
       replyError(`vibe-agent: the bridged tool ${tool.slice(0, 64)} is not advertised in this session, so it was refused and nothing ran.`);
       return;
     }
-    const parkId = `host-${++this.parkSeq}`;
+    const parkId = `host-${randomBytes(6).toString("hex")}-${++this.parkSeq}`;
+    active.bridgedParked = true;
     entry.park = { id: parkId, rpcId, tool };
     for (const part of active.converter.parkParts()) active.onPart?.(part);
     active.onPart?.({
@@ -1441,9 +1458,9 @@ export class SessionRegistry {
       await this.applyForkLive(entry, edge.retained, childMode ? sessionID : undefined);
     };
     // A child fork reads the parent's journal: join the parent's queue so
-    // a mid-turn parent settles first (PVLPM waits the same way).
-    if (childMode) await this.serialised(parentKey, work);
-    else await work();
+    // a mid-turn parent settles first (PVLPM waits the same way). A
+    // same-session fork joins that session's own queue for the same reason.
+    await this.serialised(parentKey, work);
   }
 
   /** Per-session promise queue shared with `run()` (fork waits its turn). */
@@ -1536,20 +1553,40 @@ export class SessionRegistry {
    * so rows written by older builds stay readable.
    */
   async applyRevert(sessionID: string, boundaryMessageID: string): Promise<void> {
-    await this.ensureLoaded().catch(() => undefined);
-    const entry = this.entries.get(sessionID);
-    if (entry === undefined) return;
-    const index = this.boundaryIndex(sessionID, boundaryMessageID, "rewind");
-    if (index === null) {
+    await this.serialised(sessionID, async () => {
+      await this.ensureLoaded().catch(() => undefined);
+      const entry = this.entries.get(sessionID);
+      if (entry === undefined) return;
+      const index = this.boundaryIndex(sessionID, boundaryMessageID, "rewind");
+      if (index === null) {
+        if (entry.kind === "live") entry.forkFallback = true;
+        return;
+      }
+      if (entry.kind !== "live") {
+        entry.pendingRevertCut = index;
+        await this.persistAll().catch(() => undefined);
+        return;
+      }
+      await this.applyRevertLive(entry, index);
+    });
+  }
+
+  /**
+   * Host cleared a staged revert (`session.revert.cleared`): drop any
+   * staged cut and force the next turn to re-seed from restored history.
+   */
+  clearRevert(sessionID: string): Promise<void> {
+    return this.serialised(sessionID, async () => {
+      await this.ensureLoaded().catch(() => undefined);
+      const entry = this.entries.get(sessionID);
+      if (entry === undefined) return;
+      const changed =
+        entry.pendingRevertCut !== undefined ||
+        (entry.kind === "live" && !entry.forkFallback);
+      entry.pendingRevertCut = undefined;
       if (entry.kind === "live") entry.forkFallback = true;
-      return;
-    }
-    if (entry.kind !== "live") {
-      entry.pendingRevertCut = index;
-      await this.persistAll().catch(() => undefined);
-      return;
-    }
-    await this.applyRevertLive(entry, index);
+      if (changed) await this.persistAll().catch(() => undefined);
+    });
   }
 
   private async applyRevertLive(entry: LiveEntry, index: number): Promise<void> {
@@ -1908,6 +1945,8 @@ export class SessionRegistry {
         };
       }
       const followText = fresh.map((m) => m.text).join("\n\n");
+      const followFingerprints = planned.map((m) => m.fingerprint);
+      const followLastText = fresh[fresh.length - 1]?.text ?? followText;
       const followConverter = new TurnConverter();
       const followHandler = (event: SessionUpdateEvent): void => {
         if (live.recovering) return;
@@ -1919,6 +1958,26 @@ export class SessionRegistry {
       live.turnSignal = signal;
       live.turnInFlight = true;
       live.tracker.beginTurn();
+      live.inflight = {
+        deliveredFingerprints: followFingerprints,
+        imageRefs: [],
+        messagesBefore: live.messages,
+        lastText: followLastText,
+        seed: false,
+      };
+      try {
+        await this.persistEntry(live);
+      } catch (error) {
+        live.inflight = undefined;
+        throw new Error(
+          `vibe-agent: delivery state could not be recorded before dispatch (${errorText(error)}); nothing was sent.`,
+        );
+      }
+      if (signal?.aborted === true) {
+        live.inflight = undefined;
+        await this.persistEntry(live).catch(() => undefined);
+        throw abortErrorOf(signal);
+      }
       try {
         const followResult = await live.agent.runTask(followText, {
           ...(signal === undefined ? {} : { signal }),
@@ -1928,7 +1987,8 @@ export class SessionRegistry {
         live.journal.push({
           covers: Math.max(0, planned.length - live.deliveredFingerprints.length),
         });
-        live.deliveredFingerprints = planned.map((m) => m.fingerprint);
+        live.deliveredFingerprints = followFingerprints;
+        live.inflight = undefined;
         live.messages += 1;
         live.turnInFlight = false;
         await this.persistAfterSettle(live).catch(() => undefined);
@@ -1987,20 +2047,15 @@ export class SessionRegistry {
         "vibe-agent: this session's delivery state could not be proven after an interrupted turn, so it is refused rather than risking a duplicate. Start a new OpenCode session to continue.",
       );
     }
+    let wakes = input.wakes;
     if (input.wakes !== undefined) {
       const committed = new Set(entry?.committedWakes ?? []);
-      if (input.wakes.some((id) => committed.has(id))) {
-        choose(
-          entry?.kind === "live"
-            ? "reused"
-            : entry?.kind === "retired"
-              ? "resumed_loaded"
-              : "created_initial",
-          true,
-        );
-        trace.refused = true;
-        throw new Error(
-          "vibe-agent: this request carries a background result that was already delivered; refusing to replay it.",
+      const dropped = input.wakes.filter((id) => committed.has(id));
+      if (dropped.length > 0) {
+        wakes = input.wakes.filter((id) => !committed.has(id));
+        this.deps.onNotice?.(
+          "warning",
+          `vibe-agent: dropped ${dropped.length} background result wake${dropped.length === 1 ? "" : "s"} that ${dropped.length === 1 ? "was" : "were"} already delivered; continuing the turn.`,
         );
       }
     }
@@ -2086,38 +2141,76 @@ export class SessionRegistry {
         plan = planDelivery(this.stateOf(entry), planned);
       }
     }
-    const live = entry as LiveEntry;
+    let live = entry as LiveEntry;
     choose("reused");
     live.advertTools = advertTools;
     this.advertisedPending.delete(input.sessionID);
 
-    // Agent-pin reset (F10, live-diagnosed 2026-12-12): a session opened
-    // under a named Vibe agent that pins `active_model` (project
-    // `.vibe/config.toml` default_agent) never reflects model writes -
-    // every snapshot shows the pinned model, so confirmation fails
-    // permanently (the F9 screenshot). Resetting the agent to `default`
-    // is itself a confirmed write; the snapshot changes under us, so
-    // force the model (and thinking) writes below to re-confirm.
-    const pinnedAgentId = agentResetOptionId(live.agent.session.active?.configOptions);
-    if (pinnedAgentId !== null) {
-      await live.agent.setConfigOption(pinnedAgentId, "default");
-      live.modelId = "";
-      this.resetThinkingState(live);
-    }
+    const restartFreshSeeded = async (): Promise<void> => {
+      await this.disposeLive(live);
+      this.entries.delete(input.sessionID);
+      live = await this.openEntry(
+        input,
+        undefined,
+        { seed: true, restart: true, units: [], newFingerprints: plan.newFingerprints },
+        choose,
+      );
+      live.advertTools = advertTools;
+    };
 
-    // Model / thinking pinning: a fresh child writes both (its
-    // modelId/thinking start empty, and Vibe persists both in shared user
-    // config, so an unwritten value could be another session's pick);
-    // later turns repeat the write only when the value changed. Thinking is
-    // resolved against the LIVE session's advertised option, never the
-    // possibly stale catalogue cache. A rejection of this exact advertised
-    // thinking option/value is recorded once per session/model and the turn
-    // proceeds once without replaying the prompt; the effective level may
-    // still differ from the requested one.
-    if (live.modelId !== input.modelId) {
-      await live.agent.setModel(input.modelId);
-      live.modelId = input.modelId;
-      this.resetThinkingState(live);
+    let configRejectionRestarted = false;
+    for (;;) {
+      let rejection: ConfigOptionRejectedError | undefined;
+      let subject = "";
+
+      // Agent-pin reset (F10, live-diagnosed 2026-12-12): a session opened
+      // under a named Vibe agent that pins `active_model` (project
+      // `.vibe/config.toml` default_agent) never reflects model writes -
+      // every snapshot shows the pinned model, so confirmation fails
+      // permanently (the F9 screenshot). Resetting the agent to `default`
+      // is itself a confirmed write; the snapshot changes under us, so
+      // force the model (and thinking) writes below to re-confirm.
+      const pinnedAgentId = agentResetOptionId(live.agent.session.active?.configOptions);
+      if (pinnedAgentId !== null) {
+        try {
+          await live.agent.setConfigOption(pinnedAgentId, "default");
+          live.modelId = "";
+          this.resetThinkingState(live);
+        } catch (error) {
+          if (!(error instanceof ConfigOptionRejectedError)) throw error;
+          rejection = error;
+          subject = "resetting the pinned agent";
+        }
+      }
+
+      // Model / thinking pinning: a fresh child writes both (its
+      // modelId/thinking start empty, and Vibe persists both in shared user
+      // config, so an unwritten value could be another session's pick);
+      // later turns repeat the write only when the value changed. Thinking is
+      // resolved against the LIVE session's advertised option, never the
+      // possibly stale catalogue cache. A rejection of this exact advertised
+      // thinking option/value is recorded once per session/model and the turn
+      // proceeds once without replaying the prompt; the effective level may
+      // still differ from the requested one.
+      if (rejection === undefined && live.modelId !== input.modelId) {
+        try {
+          await live.agent.setModel(input.modelId);
+          live.modelId = input.modelId;
+          this.resetThinkingState(live);
+        } catch (error) {
+          if (!(error instanceof ConfigOptionRejectedError)) throw error;
+          rejection = error;
+          subject = `selecting model "${input.modelId}"`;
+        }
+      }
+      if (rejection === undefined) break;
+      if (configRejectionRestarted) throw rejection;
+      configRejectionRestarted = true;
+      this.deps.onNotice?.(
+        "warning",
+        `vibe-agent: ${subject} was rejected by vibe-acp; starting a fresh seeded Vibe session instead.`,
+      );
+      await restartFreshSeeded();
     }
     if (!live.thinkingPinned) {
       const configOptions = live.agent.session.active?.configOptions;
@@ -2175,7 +2268,7 @@ export class SessionRegistry {
         }
       }
     }
-    if (input.signal?.aborted === true) throw abortErrorOf(input.signal);
+    if (isSignalAborted(input.signal)) throw abortErrorOf(input.signal as AbortSignal);
 
     await this.allowanceGate(live);
 
@@ -2258,6 +2351,14 @@ export class SessionRegistry {
         `vibe-agent: delivery state could not be recorded before dispatch (${errorText(error)}); nothing was sent.`,
       );
     }
+    // An abort may land while the marker is being persisted; nothing has
+    // been dispatched yet, so clear the marker instead of retiring the
+    // session as unverified.
+    if (isSignalAborted(input.signal)) {
+      live.inflight = undefined;
+      await this.persistEntry(live).catch(() => undefined);
+      throw abortErrorOf(input.signal as AbortSignal);
+    }
     const checkpointDelivery =
       planned[0]?.text.startsWith(CHECKPOINT_OPEN) === true;
     const deliveredImagesNext = seed || checkpointDelivery
@@ -2321,6 +2422,7 @@ export class SessionRegistry {
         onPart: input.onPart,
         streaming: input.onPart !== undefined,
         parkedResolve: parkResolve,
+        bridgedParked: false,
         deliveredCountBefore: live.deliveredFingerprints.length,
         inflight: live.inflight as InflightRecord,
         deliveredImagesNext,
@@ -2358,9 +2460,9 @@ export class SessionRegistry {
       live.behind = [];
       live.unplaced = false;
       live.seedPending = false;
-      if (input.wakes !== undefined) {
-        live.committedWakes = [...new Set([...live.committedWakes, ...input.wakes])];
-        live.pendingWakes = live.pendingWakes.filter((id) => !input.wakes?.includes(id));
+      if (wakes !== undefined) {
+        live.committedWakes = [...new Set([...live.committedWakes, ...wakes])];
+        live.pendingWakes = live.pendingWakes.filter((id) => !wakes?.includes(id));
       }
       this.touch(live, input.sessionID);
       const settled = {

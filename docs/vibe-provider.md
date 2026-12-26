@@ -397,7 +397,9 @@ either streams the install/upgrade command as the reply and spawns nothing.
   event loop until the save completes or fails closed. The synchronous
   read/merge/write/rename sequence is retained for atomicity; a smaller
   asynchronous redesign was not justified without evidence of real lock
-  contention.
+  contention. Sharing one `vibe-agent-sessions.json` across multiple
+  concurrent OpenCode processes (for example, the Desktop app plus
+  `opencode serve`) is not yet coordinated and is tracked for `0.5.9`.
 - **Allowance gate (Phase 2, see Trust boundary).** Before the first
   prompt of a session (and after model changes) the provider reads
   `_identity/read` + `_account/read` and fails closed unless the account

@@ -13,7 +13,11 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function makeContext(sessionDir: string, skillDomain?: unknown) {
+function makeContext(
+  sessionDir: string,
+  skillDomain?: unknown,
+  eventStream?: () => AsyncIterable<unknown>,
+) {
   const added: Array<{ info: Record<string, unknown>; models: Array<Record<string, unknown>> }> = [];
   const disposed = vi.fn(async () => undefined);
   const hooks: Array<{ name: string; callback: (event: never) => unknown; options: unknown }> = [];
@@ -50,11 +54,49 @@ function makeContext(sessionDir: string, skillDomain?: unknown) {
     permission: { assert: vi.fn(async () => undefined) },
     event: {
       subscribe: vi.fn(async function* () {
-        // No events in unit tests.
+        if (eventStream === undefined) return;
+        for await (const event of eventStream()) yield event;
       }),
     },
   };
   return { ctx, added, disposed, hooks };
+}
+
+function eventChannel() {
+  const queued: unknown[] = [];
+  const waiters: Array<() => void> = [];
+  const processedWaiters: Array<() => void> = [];
+  let processed = 0;
+  let closed = false;
+  const stream = async function* (): AsyncGenerator<unknown> {
+    for (;;) {
+      if (queued.length === 0) {
+        if (closed) return;
+        await new Promise<void>((resolve) => waiters.push(resolve));
+        continue;
+      }
+      const event = queued.shift();
+      yield event;
+      processed += 1;
+      for (const resolve of processedWaiters.splice(0)) resolve();
+    }
+  };
+  return {
+    stream,
+    push(event: unknown) {
+      queued.push(event);
+      waiters.shift()?.();
+    },
+    async consumed(count: number) {
+      while (processed < count) {
+        await new Promise<void>((resolve) => processedWaiters.push(resolve));
+      }
+    },
+    close() {
+      closed = true;
+      for (const resolve of waiters.splice(0)) resolve();
+    },
+  };
 }
 
 describe("provider plugin setup", () => {
@@ -505,6 +547,89 @@ describe("provider plugin setup", () => {
       const model = added[0]?.models[0] ?? {};
       expect(model["settings"]).toMatchObject({ thinking: "high" });
     } finally {
+      await cleanup();
+    }
+  });
+
+  it("re-seeds after session.revert.cleared instead of keeping the staged cut", async () => {
+    const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
+    dirs.push(sessionDir);
+    const channel = eventChannel();
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      replayUserTexts: ["one", "two", "three"],
+    });
+    const { ctx, hooks } = makeContext(sessionDir, undefined, () => channel.stream());
+    const options = ctx.options as Record<string, unknown>;
+    options["prestart"] = false;
+    const plugin = createProviderPlugin({
+      settingsPath: join(sessionDir, "vibe-agent.json"),
+      catalogCachePath: join(sessionDir, "catalog.json"),
+      sessionStorePath: join(sessionDir, "sessions.json"),
+      attachmentDir: join(sessionDir, "attachments"),
+      createAgent: stub.createAgent,
+      discover: async () => ({
+        kind: "ok",
+        image: true,
+        models: [{ id: "fake-model-a", thinking: ["low"] }],
+      }),
+    });
+    const cleanup = await plugin.setup(ctx as never);
+    if (cleanup === undefined) throw new Error("setup must return a cleanup");
+    try {
+      const sdkHook = hooks.find((hook) => hook.name === "sdk");
+      const sdkEvent: {
+        package: string;
+        sdk?: { languageModel: (id: string) => unknown };
+      } = { package: "opencode-vibe-provider" };
+      await (sdkHook?.callback as (event: unknown) => unknown)(sdkEvent);
+      const model = sdkEvent.sdk?.languageModel("fake-model-a");
+      if (!(model instanceof VibeLanguageModel)) throw new Error("model missing");
+      const u = (text: string) => ({
+        role: "user" as const,
+        content: [{ type: "text" as const, text }],
+      });
+      const headers = {
+        "x-opencode-session-id": "ses-revert",
+        "x-vibe-agent-cwd": sessionDir,
+      };
+      await model.doGenerate({ prompt: [u("one"), u("two")], headers });
+      await model.doGenerate({
+        prompt: [u("one"), u("two"), u("three")],
+        headers,
+      });
+      const contextHook = hooks.find((hook) => hook.name === "context");
+      (contextHook?.callback as (event: unknown) => unknown)({
+        sessionID: "ses-revert",
+        messages: [
+          { id: "u1", role: "user" },
+          { id: "a1", role: "assistant", providerID: "vibe-agent" },
+          { id: "u2", role: "user" },
+          { id: "a2", role: "assistant", providerID: "vibe-agent" },
+          { id: "u3", role: "user" },
+        ],
+        options: {},
+      });
+      channel.push({
+        type: "session.revert.staged",
+        properties: { sessionID: "ses-revert", revert: { messageID: "u3" } },
+      });
+      await waitFor(() => expect(stub.calls.rewinds).toEqual(["replay-1"]));
+      channel.push({
+        type: "session.revert.cleared",
+        properties: { sessionID: "ses-revert" },
+      });
+      await channel.consumed(2);
+      await model.doGenerate({
+        prompt: [u("one"), u("two"), u("three")],
+        headers,
+      });
+      const lastPrompt = stub.calls.prompts.at(-1) ?? "";
+      expect(lastPrompt).toContain("User: one");
+      expect(lastPrompt).toContain("User: two");
+      expect(lastPrompt).toContain("User: three");
+    } finally {
+      channel.close();
       await cleanup();
     }
   });

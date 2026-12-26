@@ -6,6 +6,7 @@ import {
   planDelivery,
   type SessionRunInput,
 } from "../../src/sessions.js";
+import { MemorySessionStore, type SessionStore } from "../../src/store.js";
 import { makeStubCreateAgent } from "../helpers/stub-agent.js";
 
 function userPrompt(...texts: string[]): LanguageModelV3Prompt {
@@ -478,6 +479,88 @@ describe("SessionRegistry", () => {
     expect(stub.calls.prompts).toEqual([]);
   });
 
+  it("restarts fresh and seeded after a ConfigOptionRejectedError on setModel", async () => {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      rejectSetModelFor: new Set(["fake-model-b"]),
+      rejectSetModelTimes: 1,
+    });
+    const notices: Array<{ level: string; message: string }> = [];
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      onNotice: (level, message) => notices.push({ level, message }),
+    });
+    registries.push(registry);
+
+    await registry.run(runInput("ses-model", ["one"]));
+    const switched = await registry.run(
+      runInput("ses-model", ["one", "two"], { modelId: "fake-model-b" }),
+    );
+    expect(switched.text).toBe("ok");
+    expect(stub.calls.creates).toBe(2);
+    expect(stub.calls.disposed).toBeGreaterThanOrEqual(1);
+    expect(stub.calls.prompts).toHaveLength(2);
+    expect(stub.calls.prompts[1]).toContain("User: one");
+    expect(stub.calls.prompts[1]).toContain("User: two");
+    const warnings = notices.filter((notice) => notice.level === "warning");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.message).toMatch(/fake-model-b/);
+    expect(warnings[0]?.message).toMatch(/rejected by vibe-acp/);
+    expect(warnings[0]?.message).toMatch(/fresh seeded Vibe session/);
+    expect(
+      (sessionMaps(registry).entries.get("ses-model") as Record<string, unknown>)[
+        "modelId"
+      ],
+    ).toBe("fake-model-b");
+
+    // The restarted session stays usable and reuses the requested model.
+    await registry.run(
+      runInput("ses-model", ["one", "two", "three"], { modelId: "fake-model-b" }),
+    );
+    expect(stub.calls.creates).toBe(2);
+    expect(stub.calls.setModel).toEqual([
+      "fake-model-a",
+      "fake-model-b",
+      "fake-model-b",
+    ]);
+    expect(stub.calls.prompts.at(-1)).toBe("three");
+  });
+
+  it("restarts fresh and seeded after a ConfigOptionRejectedError on the pinned-agent reset", async () => {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      pinnedAgent: "gem-orchestrator",
+      failSetConfigOptionTimes: 1,
+    });
+    const notices: Array<{ level: string; message: string }> = [];
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      onNotice: (level, message) => notices.push({ level, message }),
+    });
+    registries.push(registry);
+
+    const result = await registry.run(runInput("ses-agent-reset", ["one"]));
+    expect(result.text).toBe("ok");
+    expect(stub.calls.creates).toBe(2);
+    expect(stub.calls.disposed).toBeGreaterThanOrEqual(1);
+    expect(stub.calls.setConfigOption).toEqual([
+      { configId: "agent", value: "default" },
+      { configId: "agent", value: "default" },
+    ]);
+    expect(stub.calls.setModel).toEqual(["fake-model-a"]);
+    expect(stub.calls.prompts).toHaveLength(1);
+    expect(stub.calls.prompts[0]).toContain("User: one");
+    const warnings = notices.filter((notice) => notice.level === "warning");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.message).toMatch(/pinned agent/);
+    expect(warnings[0]?.message).toMatch(/rejected by vibe-acp/);
+    expect(warnings[0]?.message).toMatch(/fresh seeded Vibe session/);
+  });
+
   it("falls back once when the agent rejects a config-pinned thinking write", async () => {
     const stub = makeStubCreateAgent({
       chunks: ["ok"],
@@ -723,6 +806,52 @@ describe("SessionRegistry per-session map cleanup", () => {
       if (sessionMaps(registry).locks.size !== 0) throw new Error("lock retained");
     });
     expect(sessionMaps(registry).locks.size).toBe(0);
+  });
+
+  it("keeps the session usable after a pre-dispatch abort once inflight is persisted", async () => {
+    const base = new MemorySessionStore();
+    const controller = new AbortController();
+    let aborted = false;
+    const store: SessionStore = {
+      load: () => base.load(),
+      save(rows, deletedSessionIDs = []) {
+        base.save(rows, deletedSessionIDs);
+        if (
+          !aborted &&
+          rows.some(
+            (row) => row.sessionID === "ses-preabort" && row.inflight !== undefined,
+          )
+        ) {
+          aborted = true;
+          controller.abort(new Error("caller cancelled"));
+        }
+      },
+    };
+    const stub = makeStubCreateAgent({ chunks: ["ok"], failOnAbort: true });
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      store,
+    });
+    registries.push(registry);
+
+    await expect(
+      registry.run(runInput("ses-preabort", ["first"], { signal: controller.signal })),
+    ).rejects.toThrow(/caller cancelled/);
+    expect(stub.calls.prompts).toEqual([]);
+    expect(
+      (sessionMaps(registry).entries.get("ses-preabort") as Record<string, unknown> | undefined)?.[
+        "inflight"
+      ],
+    ).toBeUndefined();
+
+    const next = registry.run(runInput("ses-preabort", ["first", "second"]));
+    await viWaitFor(() => expect(stub.calls.prompts).toHaveLength(1));
+    expect(stub.calls.prompts[0]).toContain("User: first");
+    expect(stub.calls.prompts[0]).toContain("User: second");
+    stub.calls.releaseRunTask?.();
+    await expect(next).resolves.toMatchObject({ stopReason: "cancelled" });
   });
 
   it("releases the lock after an aborted turn", async () => {

@@ -658,6 +658,10 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
           if (boundary !== null) {
             void sessions.applyRevert(sessionID, boundary).catch(() => undefined);
           }
+        } else if (type === "session.revert.cleared") {
+          // The host restored the staged revert: drop the cut and reseed so
+          // the next turn never replays from a stale trimmed lineage.
+          void sessions.clearRevert(sessionID).catch(() => undefined);
         } else if (type === "permission.asked") {
           handlePermissionAskedEvent(ctx, sessions, event, props);
         }

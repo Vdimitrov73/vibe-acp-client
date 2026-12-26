@@ -19,6 +19,10 @@ export interface StubConfig {
   readonly chunks?: readonly string[];
   readonly stopReason?: string;
   readonly failSetModelFor?: ReadonlySet<string>;
+  /** ConfigOptionRejectedError from setModel for these models. */
+  readonly rejectSetModelFor?: ReadonlySet<string>;
+  /** Limit matching setModel rejections; unset means every attempt rejects. */
+  readonly rejectSetModelTimes?: number;
   readonly failRunTask?: boolean;
   readonly failLoad?: boolean;
   /** Wire id of the thinking option (default "thinking"). */
@@ -27,6 +31,8 @@ export interface StubConfig {
   readonly thinkingCategory?: string;
   /** When true, setConfigOption rejects with ConfigOptionRejectedError. */
   readonly failSetConfigOption?: boolean;
+  /** Reject only the first N setConfigOption writes with ConfigOptionRejectedError. */
+  readonly failSetConfigOptionTimes?: number;
   /** Reject thinking writes only while one of these models is active. */
   readonly failThinkingForModels?: ReadonlySet<string>;
   /** Hold thinking writes until calls.releaseSetConfigOption() (abort tests). */
@@ -158,6 +164,8 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
   let active: SessionHandle | null = null;
   let runAttempts = 0;
   let holdsUsed = 0;
+  let setModelRejections = 0;
+  let configOptionRejections = 0;
 
   const createAgent = async (options: VibeCoreOptions): Promise<VibeAgent> => {
     calls.creates += 1;
@@ -293,6 +301,14 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
       },
       setModel: async (model: string) => {
         calls.setModel.push(model);
+        if (
+          config.rejectSetModelFor?.has(model) === true &&
+          (config.rejectSetModelTimes === undefined ||
+            setModelRejections < config.rejectSetModelTimes)
+        ) {
+          setModelRejections += 1;
+          throw new ConfigOptionRejectedError("model", model);
+        }
         if (config.failSetModelFor?.has(model) === true) {
           throw new Error(`unknown model '${model}'`);
         }
@@ -329,12 +345,23 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
         const activeModel = active?.configOptions?.find(
           (option) => option.id === "model",
         )?.value;
+        const countRejection =
+          config.failSetConfigOption !== true &&
+          config.failSetConfigOptionTimes !== undefined &&
+          configOptionRejections < config.failSetConfigOptionTimes;
         if (
           config.failSetConfigOption === true ||
+          countRejection ||
           (configId === "thinking" &&
             typeof activeModel === "string" &&
             config.failThinkingForModels?.has(activeModel) === true)
         ) {
+          if (
+            config.failSetConfigOption !== true &&
+            config.failSetConfigOptionTimes !== undefined
+          ) {
+            configOptionRejections += 1;
+          }
           throw new ConfigOptionRejectedError(configId, value);
         }
         if (configId === "agent" && active !== null) {

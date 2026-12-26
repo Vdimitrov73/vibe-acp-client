@@ -59,24 +59,27 @@ describe("permission.asked host event", () => {
     });
     registries.push(registry);
 
+    const parts: Array<{ type: string; toolCallId?: string }> = [];
     const running = registry.run({
       sessionID: "ses-1",
       cwd: "/tmp/opencode-permission-asked",
       modelId: "fake-model-a",
       prompt: [user("go")],
       tools: [{ name: "subagent", description: "spawn", inputSchema: { type: "object" } }],
-      onPart: () => undefined,
+      onPart: (part) => parts.push(part as { type: string; toolCallId?: string }),
     });
     await waitFor(() => expect(stub.calls.prompts).toHaveLength(1));
     registry.handleBridgeCall("ses-1", "r1", "subagent", { task: "x" });
     const parked = await running;
     expect(parked.parked).toBe(true);
+    const parkId = parts.find((part) => part.type === "tool-call")?.toolCallId;
+    if (parkId === undefined) throw new Error("missing parked tool call id");
 
     const reply = vi.fn(async () => undefined);
     const foreign = {
       id: "per_foreign",
       sessionID: "ses-other",
-      source: { id: "host-1" },
+      source: { id: parkId },
     };
     handlePermissionAskedEvent(
       { permission: { reply } },
@@ -90,7 +93,7 @@ describe("permission.asked host event", () => {
     const matched = {
       id: "per_1",
       sessionID: "ses-1",
-      source: { id: "host-1" },
+      source: { id: parkId },
     };
     handlePermissionAskedEvent(
       { permission: { reply } },
