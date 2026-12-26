@@ -55,7 +55,7 @@ provider package next to any existing plugins, and restart OpenCode:
 ```
 
 The optional diagnostic CLI can be run with
-`npx vibe-acp-client@0.5.7 --check` without a global install.
+`npx vibe-acp-client@0.5.8 --check` without a global install.
 
 ### Source checkout
 
@@ -65,7 +65,7 @@ cd opencode-vibe-provider
 npm test         # headless verification
 ```
 
-The provider depends on the published `vibe-acp-client@^0.5.7` package.
+The provider depends on the published `vibe-acp-client@^0.5.8` package.
 `scripts/setup-source.mjs` packs the freshly built local root tarball and
 installs it over the provider's `node_modules/vibe-acp-client` copy with
 `--no-save --ignore-scripts`, so a source checkout always runs its own root
