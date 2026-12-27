@@ -125,6 +125,7 @@ const MODIFIER_SCENARIOS = new Set([
   "init-crash",
   "retrying",
   "profile-switch",
+  "config-echo",
   "model",
   "thinking",
   "thinking-reject",
@@ -230,10 +231,21 @@ function usageText() {
   ].join("\n");
 }
 
+function parseNonNegativeMs(flag, raw) {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) {
+    usageError(`${flag} needs a non-negative number`);
+  }
+  return value;
+}
+
 function parseArgs(argv) {
   const scenarios = [];
   let errorCode = -31001;
   let help = false;
+  let eventsFile = null;
+  let logFile = null;
+  const delays = {};
 
   for (let i = 0; i < argv.length; i += 1) {
     const raw = argv[i];
@@ -268,6 +280,33 @@ function parseArgs(argv) {
         errorCode = value;
         break;
       }
+      case "--events-file":
+        eventsFile = takeValue();
+        break;
+      case "--log-file":
+        logFile = takeValue();
+        break;
+      case "--init-delay-ms":
+        delays.FAKE_AGENT_INIT_DELAY_MS = parseNonNegativeMs(name, takeValue());
+        break;
+      case "--session-new-delay-ms":
+        delays.FAKE_AGENT_SESSION_NEW_DELAY_MS = parseNonNegativeMs(name, takeValue());
+        break;
+      case "--set-config-delay-ms":
+        delays.FAKE_AGENT_SET_CONFIG_DELAY_MS = parseNonNegativeMs(name, takeValue());
+        break;
+      case "--billing-delay-ms":
+        delays.FAKE_AGENT_BILLING_DELAY_MS = parseNonNegativeMs(name, takeValue());
+        break;
+      case "--first-event-delay-ms":
+        delays.FAKE_AGENT_FIRST_EVENT_DELAY_MS = parseNonNegativeMs(name, takeValue());
+        break;
+      case "--first-text-delay-ms":
+        delays.FAKE_AGENT_FIRST_TEXT_DELAY_MS = parseNonNegativeMs(name, takeValue());
+        break;
+      case "--config-echo-delay-ms":
+        delays.FAKE_AGENT_CONFIG_ECHO_DELAY_MS = parseNonNegativeMs(name, takeValue());
+        break;
       case "--help":
       case "-h":
         help = true;
@@ -277,7 +316,7 @@ function parseArgs(argv) {
     }
   }
 
-  return { scenarios, errorCode, help };
+  return { scenarios, errorCode, help, eventsFile, logFile, delays };
 }
 
 const args = parseArgs(process.argv.slice(2));
@@ -300,8 +339,11 @@ const promptScenario = promptScenarios[0] ?? "default";
 // (FAKE_AGENT_EVENTS). Logging is opt-in so a plain run writes nothing to disk.
 // ---------------------------------------------------------------------------
 
-const logPath = process.env.FAKE_AGENT_LOG ? String(process.env.FAKE_AGENT_LOG) : null;
-const eventsPath = process.env.FAKE_AGENT_EVENTS ? String(process.env.FAKE_AGENT_EVENTS) : null;
+const logPath =
+  args.logFile ?? (process.env.FAKE_AGENT_LOG ? String(process.env.FAKE_AGENT_LOG) : null);
+const eventsPath =
+  args.eventsFile ??
+  (process.env.FAKE_AGENT_EVENTS ? String(process.env.FAKE_AGENT_EVENTS) : null);
 const logActive = logPath !== null || hasScenario("log-requests");
 
 function ensureParentDir(path) {
@@ -379,6 +421,19 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function envDelayMs(name, fallback = 0) {
+  if (name in args.delays) return args.delays[name];
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+async function maybeDelay(name, fallback = 0) {
+  const ms = envDelayMs(name, fallback);
+  if (ms > 0) await delay(ms);
+}
+
 function lastKnownCwd() {
   let cwd = null;
   for (const session of sessions.values()) cwd = session.cwd;
@@ -422,6 +477,8 @@ function supportsList() {
 // ---------------------------------------------------------------------------
 
 async function runDefault(ctx, sessionId) {
+  await maybeDelay("FAKE_AGENT_FIRST_EVENT_DELAY_MS");
+  await maybeDelay("FAKE_AGENT_FIRST_TEXT_DELAY_MS");
   await sendUpdate(ctx, sessionId, textChunk("msg-default-1", "Hello from fake-vibe."));
   return { stopReason: "end_turn" };
 }
@@ -519,12 +576,13 @@ async function runBridgeCall(ctx, sessionId, session, call) {
 }
 
 async function runStream(ctx, sessionId, cwd) {
+  await maybeDelay("FAKE_AGENT_FIRST_EVENT_DELAY_MS");
   await sendUpdate(ctx, sessionId, {
     sessionUpdate: "agent_thought_chunk",
     content: { type: "text", text: "Thinking about the fake request." },
     messageId: "msg-thought-1",
   });
-  await delay(5);
+  await delay(envDelayMs("FAKE_AGENT_FIRST_TEXT_DELAY_MS", 5));
 
   const parts = ["Hello", " from", " the", " fake", " agent."];
   for (let i = 0; i < parts.length; i += 1) {
@@ -1350,7 +1408,8 @@ function handleNotification(method, handler) {
   });
 }
 
-handleRequest(methods.agent.initialize, (ctx) => {
+handleRequest(methods.agent.initialize, async (ctx) => {
+  recordEvent("child_start", { pid: process.pid });
   if (hasScenario("init-error")) {
     throw new RequestError(-32603, "initialize refused");
   }
@@ -1380,6 +1439,8 @@ handleRequest(methods.agent.initialize, (ctx) => {
     logErr("init-crash: exiting before answering initialize");
     process.exit(1);
   }
+  await maybeDelay("FAKE_AGENT_INIT_DELAY_MS");
+  recordEvent("initialize_done", { pid: process.pid });
   return {
     protocolVersion: PROTOCOL_VERSION,
     agentCapabilities: capabilities(),
@@ -1396,10 +1457,11 @@ handleRequest(methods.agent.authenticate, (ctx) => {
   return {};
 });
 
-handleRequest(methods.agent.session.new, (ctx) => {
+handleRequest(methods.agent.session.new, async (ctx) => {
   if (hasScenario("auth-required")) {
     throw new RequestError(-32000, "Missing API key for test provider.");
   }
+  await maybeDelay("FAKE_AGENT_SESSION_NEW_DELAY_MS");
   sessionCounter += 1;
   const sessionId = `sess-fake-${sessionCounter}`;
   const cwd = ctx.params.cwd;
@@ -1412,6 +1474,37 @@ handleRequest(methods.agent.session.new, (ctx) => {
   return { sessionId };
 });
 
+// `config-echo` reproduces vibe-acp 3.2.7's async config_option_update echo on
+// session/set_config_option. Ordering assumption: the RPC response returns
+// first, and the matching notification is emitted asynchronously afterward
+// (default 15 ms via FAKE_AGENT_CONFIG_ECHO_DELAY_MS, or setImmediate at 0),
+// matching asyncio.create_task scheduling in vibe/acp/agent.py.
+function scheduleConfigEcho(ctx, sessionId, session, configId, value) {
+  if (!hasScenario("config-echo")) return;
+  const snapshot = configOptionsFor(session);
+  const raw = process.env.FAKE_AGENT_CONFIG_ECHO_DELAY_MS;
+  const echoDelayMs =
+    "FAKE_AGENT_CONFIG_ECHO_DELAY_MS" in args.delays
+      ? args.delays.FAKE_AGENT_CONFIG_ECHO_DELAY_MS
+      : raw === undefined || raw === ""
+        ? 15
+        : Number(raw);
+  const send = () => {
+    void sendUpdate(ctx, sessionId, {
+      sessionUpdate: "config_option_update",
+      configOptions: snapshot,
+    }).then(
+      () => recordEvent("config_echo_sent", { sessionId, configId, value }),
+      () => undefined,
+    );
+  };
+  if (Number.isFinite(echoDelayMs) && echoDelayMs > 0) {
+    setTimeout(send, echoDelayMs).unref?.();
+  } else {
+    setImmediate(send);
+  }
+}
+
 handleRequest(methods.agent.session.setConfigOption, async (ctx) => {
   const { sessionId, configId, value } = ctx.params;
   recordEvent("set_config_option", { sessionId, configId, value });
@@ -1419,6 +1512,7 @@ handleRequest(methods.agent.session.setConfigOption, async (ctx) => {
   if (!hasConfigOptions() || !session) {
     throw new RequestError(-32602, `Unknown session: ${sessionId}`, { sessionId });
   }
+  await maybeDelay("FAKE_AGENT_SET_CONFIG_DELAY_MS");
   if (configId === "thinking") {
     if (!hasThinkingScenario()) {
       throw new RequestError(-32602, `Unknown config option: ${configId}`);
@@ -1440,6 +1534,7 @@ handleRequest(methods.agent.session.setConfigOption, async (ctx) => {
     }
     session.thinking = value;
     persistState();
+    scheduleConfigEcho(ctx, sessionId, session, configId, value);
     return { configOptions: configOptionsFor(session) };
   }
   if (configId === "agent" && hasScenario("agent-pinned")) {
@@ -1460,6 +1555,7 @@ handleRequest(methods.agent.session.setConfigOption, async (ctx) => {
   }
   session.model = value;
   persistState();
+  scheduleConfigEcho(ctx, sessionId, session, configId, value);
   // stale-model (F9): the snapshot lags one write - respond with the
   // PREVIOUS model even though the switch was applied.
   // agent-pinned (F10): while a named agent pins the model, the snapshot
@@ -1715,13 +1811,17 @@ app.onNotification("*", (ctx) => {
 // never initiates one.
 const BILLING_IDENTITY_METHOD = ["_identity", "read"].join("/");
 const BILLING_ACCOUNT_METHOD = ["_account", "read"].join("/");
-app.onRequest("*", (ctx) => {
+app.onRequest("*", async (ctx) => {
   if (ctx.method === BILLING_IDENTITY_METHOD) {
     logRecv(ctx.method, ctx.requestId);
+    await maybeDelay("FAKE_AGENT_BILLING_DELAY_MS");
+    recordEvent("billing_read", { kind: "identity" });
     return { id: "acct-fake" };
   }
   if (ctx.method === BILLING_ACCOUNT_METHOD) {
     logRecv(ctx.method, ctx.requestId);
+    await maybeDelay("FAKE_AGENT_BILLING_DELAY_MS");
+    recordEvent("billing_read", { kind: "account" });
     return {
       status: "ready",
       plan: { kind: "chat", title: "Pro" },

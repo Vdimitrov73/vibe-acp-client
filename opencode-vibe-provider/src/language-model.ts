@@ -10,6 +10,7 @@
  * with the fix-it text and spawns nothing.
  */
 
+import { performance } from "node:perf_hooks";
 import type {
   LanguageModelV3,
   LanguageModelV3CallOptions,
@@ -52,6 +53,13 @@ import { UsageTracker } from "./usage.js";
 import { PROVIDER_ID } from "./publish.js";
 import type { SessionRegistry } from "./sessions.js";
 import type { Semaphore } from "./semaphore.js";
+import {
+  classifySessionUpdate,
+  isNonEmptyTextUpdate,
+  type PerfEventCategory,
+  type PerfTurnOutcome,
+  type TurnTraceSink,
+} from "./turn-trace.js";
 
 /** Header the plugin's model.request hook stamps with the session directory. */
 export const CWD_HEADER = "x-vibe-agent-cwd";
@@ -117,6 +125,8 @@ export interface VibeModelDeps {
   readonly env?: Readonly<Record<string, string | undefined>>;
   /** Visible provider notices (thinking clamp/pin fallbacks). */
   readonly onNotice?: (level: "info" | "warning" | "error", message: string) => void;
+  /** Optional turn/perf trace sink (disabled by default). */
+  readonly trace?: TurnTraceSink;
 }
 
 export class VibeLanguageModel implements LanguageModelV3 {
@@ -220,9 +230,28 @@ export class VibeLanguageModel implements LanguageModelV3 {
     const createAgent = this.deps.createAgent ?? createVibeAgent;
     const headers = options.headers ?? {};
     const cwd = headers[CWD_HEADER] ?? process.cwd();
+    const perfEnabled = this.deps.trace?.perfEnabled === true;
+    const startedAt = perfEnabled ? performance.now() : 0;
     const release = await this.deps.semaphore.acquire();
+    const semaphoreWaitMs = perfEnabled ? performance.now() - startedAt : 0;
     let agent: VibeAgent | null = null;
     let untrack: (() => void) | null = null;
+    let ephemeralTracked = false;
+    let ephemeralOutcome: PerfTurnOutcome = "failed";
+    let childSpawnInitMs = 0;
+    let sessionOpenMs = 0;
+    let sessionOpened = false;
+    let modelWrites = 0;
+    let thinkingWrites = 0;
+    let configWriteMs = 0;
+    let allowanceCheckCount = 0;
+    let allowanceCheckMs = 0;
+    let promptDispatchedAt: number | null = null;
+    let promptDispatchToFirstEventMs: number | null = null;
+    let firstEventCategory: PerfEventCategory = "none";
+    let promptDispatchToFirstTextMs: number | null = null;
+    let firstTextToForwardMs: number | null = null;
+    let promptDispatchToDoneMs: number | null = null;
     try {
       throwIfAborted(signal);
       const sessionID = headers[SESSION_HEADER];
@@ -252,6 +281,7 @@ export class VibeLanguageModel implements LanguageModelV3 {
           tools: toolSpecs(options.tools),
           wakes: wakesOf(options.providerOptions),
           maxTaskChars: this.deps.taskCharsForModel?.(this.modelId),
+          ...(perfEnabled ? { perf: { startedAt, semaphoreWaitMs } } : {}),
         });
         return {
           text: res.text,
@@ -263,6 +293,7 @@ export class VibeLanguageModel implements LanguageModelV3 {
           usage: res.usage,
         };
       }
+      ephemeralTracked = perfEnabled;
       const permissionHandler =
         this.deps.permission === undefined
           ? undefined
@@ -279,6 +310,7 @@ export class VibeLanguageModel implements LanguageModelV3 {
             });
       const converter = new TurnConverter();
       const tracker = new UsageTracker({ input: 0, cached: 0, output: 0 });
+      const spawnStart = perfEnabled ? performance.now() : 0;
       agent = await createAgent({
         projectDir: cwd,
         // No client fs/terminal in plugin mode: Vibe keeps its native tools,
@@ -300,8 +332,31 @@ export class VibeLanguageModel implements LanguageModelV3 {
         },
         ...(permissionHandler === undefined ? {} : { permissionHandler }),
         onEvent: (event: SessionUpdateEvent) => {
+          let firstTextAt: number | null = null;
+          if (perfEnabled && promptDispatchedAt !== null) {
+            const now = performance.now();
+            if (promptDispatchToFirstEventMs === null) {
+              promptDispatchToFirstEventMs = now - promptDispatchedAt;
+              firstEventCategory = classifySessionUpdate(event);
+            }
+            if (promptDispatchToFirstTextMs === null && isNonEmptyTextUpdate(event)) {
+              promptDispatchToFirstTextMs = now - promptDispatchedAt;
+              firstTextAt = now;
+            }
+          }
           tracker.observe(event);
-          for (const part of converter.handle(event)) onPart?.(part);
+          for (const part of converter.handle(event)) {
+            onPart?.(part);
+            if (
+              firstTextAt !== null &&
+              firstTextToForwardMs === null &&
+              onPart !== null &&
+              part.type === "text-delta" &&
+              part.delta.length > 0
+            ) {
+              firstTextToForwardMs = performance.now() - firstTextAt;
+            }
+          }
         },
         ...(this.deps.env === undefined ? {} : { env: this.deps.env }),
         ...(this.deps.executablePath === undefined
@@ -321,8 +376,16 @@ export class VibeLanguageModel implements LanguageModelV3 {
               },
             }),
       });
+      if (perfEnabled) childSpawnInitMs = performance.now() - spawnStart;
       untrack = this.deps.trackAgent?.(agent) ?? null;
+      const openStart = perfEnabled ? performance.now() : 0;
       const handle = await agent.createSession();
+      if (perfEnabled) {
+        sessionOpenMs = performance.now() - openStart;
+        sessionOpened = true;
+      }
+      const configStart = perfEnabled ? performance.now() : 0;
+      modelWrites += 1;
       await agent.setModel(this.modelId);
       const thinking = thinkingOf(options.providerOptions);
       const configOptions = agent.session.active?.configOptions;
@@ -350,6 +413,7 @@ export class VibeLanguageModel implements LanguageModelV3 {
         }
         const optionId = thinkingOption?.id ?? thinkingOptionId(configOptions);
         try {
+          thinkingWrites += 1;
           await agent.setConfigOption(optionId, resolution.level);
         } catch (error) {
           if (
@@ -365,17 +429,24 @@ export class VibeLanguageModel implements LanguageModelV3 {
           );
         }
       }
+      if (perfEnabled) configWriteMs = performance.now() - configStart;
       throwIfAborted(signal);
       // Ephemeral calls pass the same billing gate as persistent ones
       // (F7): fail closed before dispatch on an unspendable allowance.
       if (this.deps.readIdentity !== undefined && this.deps.readAccount !== undefined) {
+        const allowanceStart = perfEnabled ? performance.now() : 0;
+        allowanceCheckCount += 1;
         const balance = await readBalance(
           { readIdentity: this.deps.readIdentity, readAccount: this.deps.readAccount },
           agent,
           handle.sessionId,
         );
+        if (perfEnabled) allowanceCheckMs = performance.now() - allowanceStart;
         const refusal = allowanceRefusal(balance, this.deps.allowPayg === true);
-        if (refusal !== null) throw new Error(refusal);
+        if (refusal !== null) {
+          ephemeralOutcome = "refused";
+          throw new Error(refusal);
+        }
       }
       const maxTaskChars = this.deps.taskCharsForModel?.(this.modelId);
       const sources = resolveInstructionSources(cwd, handle.workspaceTrust);
@@ -413,16 +484,32 @@ export class VibeLanguageModel implements LanguageModelV3 {
           }
         }
       }
+      if (perfEnabled) promptDispatchedAt = performance.now();
       const result: PromptResult = await agent.runTask(blocks, {
         ...(signal === undefined ? {} : { signal }),
       });
+      if (perfEnabled && promptDispatchedAt !== null) {
+        promptDispatchToDoneMs = performance.now() - promptDispatchedAt;
+      }
       for (const part of converter.finishParts()) onPart?.(part);
+      ephemeralOutcome = "ok";
       return {
         text: converter.text,
         content: converter.content,
         finishReason: toFinishReason(result.stopReason),
         usage: tracker.settle(result.usage),
       };
+    } catch (error) {
+      if (
+        ephemeralOutcome !== "refused" &&
+        (signal?.aborted === true || (error instanceof Error && error.name === "AbortError"))
+      ) {
+        ephemeralOutcome = "aborted";
+      }
+      if (perfEnabled && promptDispatchedAt !== null && promptDispatchToDoneMs === null) {
+        promptDispatchToDoneMs = performance.now() - promptDispatchedAt;
+      }
+      throw error;
     } finally {
       if (agent !== null) {
         try {
@@ -433,6 +520,36 @@ export class VibeLanguageModel implements LanguageModelV3 {
       }
       untrack?.();
       release();
+      if (ephemeralTracked) {
+        this.deps.trace?.recordPerf?.({
+          kind: "turn",
+          path: "ephemeral",
+          reason: "ephemeral",
+          outcome: ephemeralOutcome,
+          spareState: "not_needed",
+          replacementSpareTriggered: false,
+          sessionOpenKind: sessionOpened ? "create" : "none",
+          semaphoreWaitMs,
+          queueWaitMs: 0,
+          storeLoadMs: 0,
+          childSpawnInitMs,
+          sessionOpenMs,
+          agentResetWrites: 0,
+          modelWrites,
+          thinkingWrites,
+          configWriteMs,
+          allowanceCheckCount,
+          allowanceCheckMs,
+          preDispatchPersistMs: 0,
+          promptDispatchToFirstEventMs,
+          firstEventCategory,
+          promptDispatchToFirstTextMs,
+          firstTextToForwardMs,
+          promptDispatchToDoneMs,
+          postSettlePersistMs: 0,
+          totalMs: performance.now() - startedAt,
+        });
+      }
     }
   }
 }

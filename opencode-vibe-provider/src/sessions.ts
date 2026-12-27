@@ -34,6 +34,7 @@
  */
 
 import { randomBytes } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { resolve } from "node:path";
 import type {
   LanguageModelV3Content,
@@ -97,7 +98,17 @@ import {
 import { TurnConverter } from "./stream.js";
 import { resolveThinking } from "./thinking.js";
 import { cleanTitle } from "./title.js";
-import type { TurnOutcome, TurnReason, TurnTraceSink } from "./turn-trace.js";
+import {
+  classifySessionUpdate,
+  isNonEmptyTextUpdate,
+  type PerfEventCategory,
+  type PerfSessionOpenKind,
+  type PerfSpareState,
+  type PerfTurnOutcome,
+  type TurnOutcome,
+  type TurnReason,
+  type TurnTraceSink,
+} from "./turn-trace.js";
 import { EMPTY_USAGE, UsageTracker, type Counts } from "./usage.js";
 import { readingFor } from "./cost.js";
 
@@ -157,6 +168,11 @@ export interface SessionRunInput {
   readonly wakes?: readonly string[];
   /** Flattened-task cap for seed prompts (scaled by the language model). */
   readonly maxTaskChars?: number;
+  /** Opt-in monotonic timing context from the language model (absent when disabled). */
+  readonly perf?: {
+    readonly startedAt: number;
+    readonly semaphoreWaitMs: number;
+  };
 }
 
 export interface SessionRunResult {
@@ -336,11 +352,39 @@ interface ParkState {
   readonly tool: string;
 }
 
+interface TurnPerfState {
+  readonly startedAt: number;
+  readonly semaphoreWaitMs: number;
+  readonly queueWaitMs: number;
+  spareState: PerfSpareState;
+  replacementSpareTriggered: boolean;
+  sessionOpenKind: PerfSessionOpenKind;
+  storeLoadMs: number;
+  childSpawnInitMs: number;
+  sessionOpenMs: number;
+  agentResetWrites: number;
+  modelWrites: number;
+  thinkingWrites: number;
+  configWriteMs: number;
+  allowanceCheckCount: number;
+  allowanceCheckMs: number;
+  preDispatchPersistMs: number;
+  promptDispatchedAt: number | null;
+  promptDispatchToFirstEventMs: number | null;
+  firstEventCategory: PerfEventCategory;
+  promptDispatchToFirstTextMs: number | null;
+  firstTextToForwardMs: number | null;
+  promptDispatchToDoneMs: number | null;
+  postSettlePersistMs: number;
+  recorded: boolean;
+}
+
 interface TurnTraceState {
   reason: TurnReason | null;
   readonly startedAt: number;
   recorded: boolean;
   refused: boolean;
+  readonly perf?: TurnPerfState;
 }
 
 type RefusalError = Error & { readonly turnRefused?: true };
@@ -669,6 +713,7 @@ export class SessionRegistry {
       }
     | undefined;
   private spareWarming = false;
+  private spareWarmCwd: string | undefined;
   private spareWarmPromise: Promise<void> | undefined;
   private spareDisposePromise: Promise<void> | undefined;
   private loading: Promise<void> | undefined;
@@ -705,7 +750,83 @@ export class SessionRegistry {
 
   /** Serialized per OpenCode session; different sessions run in parallel. */
   run(input: SessionRunInput): Promise<SessionRunResult> {
-    return this.enqueue(input.sessionID, () => this.tracedTurn(input));
+    const perfEnabled = this.deps.trace?.perfEnabled === true;
+    const enqueuedAt = perfEnabled ? performance.now() : 0;
+    return this.enqueue(input.sessionID, () =>
+      this.tracedTurn(input, perfEnabled ? enqueuedAt : undefined),
+    );
+  }
+
+  private createTurnPerf(input: SessionRunInput, enqueuedAt: number | undefined): TurnPerfState | undefined {
+    if (enqueuedAt === undefined) return undefined;
+    const now = performance.now();
+    return {
+      startedAt: input.perf?.startedAt ?? enqueuedAt,
+      semaphoreWaitMs: input.perf?.semaphoreWaitMs ?? 0,
+      queueWaitMs: Math.max(0, now - enqueuedAt),
+      spareState: "not_needed",
+      replacementSpareTriggered: false,
+      sessionOpenKind: "none",
+      storeLoadMs: 0,
+      childSpawnInitMs: 0,
+      sessionOpenMs: 0,
+      agentResetWrites: 0,
+      modelWrites: 0,
+      thinkingWrites: 0,
+      configWriteMs: 0,
+      allowanceCheckCount: 0,
+      allowanceCheckMs: 0,
+      preDispatchPersistMs: 0,
+      promptDispatchedAt: null,
+      promptDispatchToFirstEventMs: null,
+      firstEventCategory: "none",
+      promptDispatchToFirstTextMs: null,
+      firstTextToForwardMs: null,
+      promptDispatchToDoneMs: null,
+      postSettlePersistMs: 0,
+      recorded: false,
+    };
+  }
+
+  private emitTurnPerf(
+    perf: TurnPerfState | undefined,
+    reason: TurnReason | null,
+    outcome: PerfTurnOutcome,
+  ): void {
+    if (perf === undefined || perf.recorded) return;
+    perf.recorded = true;
+    try {
+      this.deps.trace?.recordPerf?.({
+        kind: "turn",
+        path: "persistent",
+        reason: reason ?? "unknown",
+        outcome,
+        spareState: perf.spareState,
+        replacementSpareTriggered: perf.replacementSpareTriggered,
+        sessionOpenKind: perf.sessionOpenKind,
+        semaphoreWaitMs: perf.semaphoreWaitMs,
+        queueWaitMs: perf.queueWaitMs,
+        storeLoadMs: perf.storeLoadMs,
+        childSpawnInitMs: perf.childSpawnInitMs,
+        sessionOpenMs: perf.sessionOpenMs,
+        agentResetWrites: perf.agentResetWrites,
+        modelWrites: perf.modelWrites,
+        thinkingWrites: perf.thinkingWrites,
+        configWriteMs: perf.configWriteMs,
+        allowanceCheckCount: perf.allowanceCheckCount,
+        allowanceCheckMs: perf.allowanceCheckMs,
+        preDispatchPersistMs: perf.preDispatchPersistMs,
+        promptDispatchToFirstEventMs: perf.promptDispatchToFirstEventMs,
+        firstEventCategory: perf.firstEventCategory,
+        promptDispatchToFirstTextMs: perf.promptDispatchToFirstTextMs,
+        firstTextToForwardMs: perf.firstTextToForwardMs,
+        promptDispatchToDoneMs: perf.promptDispatchToDoneMs,
+        postSettlePersistMs: perf.postSettlePersistMs,
+        totalMs: performance.now() - perf.startedAt,
+      });
+    } catch {
+      // Diagnostics never break a turn.
+    }
   }
 
   /**
@@ -713,9 +834,14 @@ export class SessionRegistry {
    * open until its continuation settles; a steered follow-up inside that
    * continuation shares the same record (never a duplicate).
    */
-  private async tracedTurn(input: SessionRunInput): Promise<SessionRunResult> {
+  private async tracedTurn(
+    input: SessionRunInput,
+    enqueuedAt?: number,
+  ): Promise<SessionRunResult> {
     const parked = this.entries.get(input.sessionID);
     if (parked?.kind === "live" && parked.park !== undefined) {
+      const perf = this.createTurnPerf(input, enqueuedAt);
+      if (perf !== undefined) perf.sessionOpenKind = "reused";
       const trace =
         parked.turnTrace ??
         ({
@@ -728,23 +854,34 @@ export class SessionRegistry {
       parked.turnTrace = trace;
       try {
         const result = await this.continueParked(parked, input);
-        if (result.parked === true || parked.park !== undefined) return result;
+        if (result.parked === true || parked.park !== undefined) {
+          this.emitTurnPerf(perf, "continued_parked", "parked");
+          return result;
+        }
+        this.emitTurnPerf(perf, "continued_parked", "ok");
         this.finishTurnTrace(trace, "ok", parked);
         return result;
       } catch (error) {
-        this.finishTurnTrace(trace, this.outcomeFor(error, input.signal, trace), parked);
+        const outcome = this.outcomeFor(error, input.signal, trace);
+        this.emitTurnPerf(perf, "continued_parked", outcome);
+        this.finishTurnTrace(trace, outcome, parked);
         throw error;
       }
     }
+    const perf = this.createTurnPerf(input, enqueuedAt);
     const trace: TurnTraceState = {
       reason: null,
       startedAt: Date.now(),
       recorded: false,
       refused: false,
+      ...(perf === undefined ? {} : { perf }),
     };
     try {
       const result = await this.turn(input, trace);
-      if (result.parked === true) return result;
+      if (result.parked === true) {
+        this.emitTurnPerf(perf, trace.reason, "parked");
+        return result;
+      }
       const entry = this.entries.get(input.sessionID);
       this.finishTurnTrace(
         trace,
@@ -768,6 +905,7 @@ export class SessionRegistry {
     outcome: TurnOutcome,
     live?: LiveEntry,
   ): void {
+    this.emitTurnPerf(trace.perf, trace.reason, outcome);
     if (trace.recorded) return;
     trace.recorded = true;
     if (live?.turnTrace === trace) live.turnTrace = undefined;
@@ -1710,6 +1848,12 @@ export class SessionRegistry {
       if (this.disposed) return;
     }
     this.spareWarming = true;
+    this.spareWarmCwd = cwd;
+    const perfEnabled = this.deps.trace?.perfEnabled === true;
+    const warmStart = perfEnabled ? performance.now() : 0;
+    if (perfEnabled) {
+      this.deps.trace?.recordPerf?.({ kind: "spare", event: "warm_start", durationMs: 0 });
+    }
     const holder: {
       onEvent: ((event: SessionUpdateEvent) => void) | null;
       permission: PermissionHandler | null;
@@ -1743,6 +1887,13 @@ export class SessionRegistry {
       });
       if (this.disposed || this.spare !== undefined) {
         await agent.dispose().catch(() => undefined);
+        if (perfEnabled) {
+          this.deps.trace?.recordPerf?.({
+            kind: "spare",
+            event: "warm_discarded",
+            durationMs: performance.now() - warmStart,
+          });
+        }
         return;
       }
       const untrack = this.deps.trackAgent?.(agent) ?? null;
@@ -1755,10 +1906,25 @@ export class SessionRegistry {
       };
       this.spare = spare;
       this.armSpareIdle(spare);
+      if (perfEnabled) {
+        this.deps.trace?.recordPerf?.({
+          kind: "spare",
+          event: "warm_ready",
+          durationMs: performance.now() - warmStart,
+        });
+      }
     } catch {
+      if (perfEnabled) {
+        this.deps.trace?.recordPerf?.({
+          kind: "spare",
+          event: "warm_failed",
+          durationMs: performance.now() - warmStart,
+        });
+      }
       // A spare that fails to warm is replaced by the next real spawn.
     } finally {
       this.spareWarming = false;
+      this.spareWarmCwd = undefined;
     }
   }
 
@@ -1804,6 +1970,8 @@ export class SessionRegistry {
     if (spare.timer !== null) clearTimeout(spare.timer);
     spare.timer = null;
     if (this.spare === spare) this.spare = undefined;
+    const perfEnabled = this.deps.trace?.perfEnabled === true;
+    const disposeStart = perfEnabled ? performance.now() : 0;
     const work = (async (): Promise<void> => {
       try {
         await spare.agent.dispose();
@@ -1814,6 +1982,13 @@ export class SessionRegistry {
         spare.untrack?.();
       } catch {
         // Untrack is best-effort during teardown.
+      }
+      if (perfEnabled) {
+        this.deps.trace?.recordPerf?.({
+          kind: "spare",
+          event: "disposed",
+          durationMs: performance.now() - disposeStart,
+        });
       }
     })();
     this.spareDisposePromise = work;
@@ -2104,7 +2279,10 @@ export class SessionRegistry {
     if (this.disposed) {
       throw new Error("vibe-agent: the session registry is disposed");
     }
+    const perf = trace.perf;
+    const storeLoadStart = perf === undefined ? 0 : performance.now();
     await this.ensureLoaded();
+    if (perf !== undefined) perf.storeLoadMs += performance.now() - storeLoadStart;
     if (this.disposed) {
       throw new Error("vibe-agent: the session registry is disposed");
     }
@@ -2195,7 +2373,7 @@ export class SessionRegistry {
       entry = undefined;
     }
     if (entry?.kind !== "live") {
-      entry = await this.openEntry(input, entry, plan, choose);
+      entry = await this.openEntry(input, entry, plan, choose, perf);
       if (entry.forkFallback) choose("rebuilt_fork_fallback", true);
       // Opening may have confirmed an inflight delivery (or seeded fresh);
       // re-plan against the state that is actually live now.
@@ -2211,10 +2389,12 @@ export class SessionRegistry {
         );
         await this.disposeLive(entry);
         this.entries.delete(input.sessionID);
-        entry = await this.openEntry(input, undefined, plan, choose);
+        entry = await this.openEntry(input, undefined, plan, choose, perf);
         if (entry.forkFallback) choose("rebuilt_fork_fallback", true);
         plan = planDelivery(this.stateOf(entry), planned);
       }
+    } else if (perf !== undefined && perf.sessionOpenKind === "none") {
+      perf.sessionOpenKind = "reused";
     }
     let live = entry as LiveEntry;
     choose("reused");
@@ -2229,10 +2409,12 @@ export class SessionRegistry {
         undefined,
         { seed: true, restart: true, units: [], newFingerprints: plan.newFingerprints },
         choose,
+        perf,
       );
       live.advertTools = advertTools;
     };
 
+    const configStart = perf === undefined ? 0 : performance.now();
     let configRejectionRestarted = false;
     for (;;) {
       let rejection: ConfigOptionRejectedError | undefined;
@@ -2248,6 +2430,7 @@ export class SessionRegistry {
       const pinnedAgentId = agentResetOptionId(live.agent.session.active?.configOptions);
       if (pinnedAgentId !== null) {
         try {
+          if (perf !== undefined) perf.agentResetWrites += 1;
           await live.agent.setConfigOption(pinnedAgentId, "default");
           live.modelId = "";
           this.resetThinkingState(live);
@@ -2269,6 +2452,7 @@ export class SessionRegistry {
       // still differ from the requested one.
       if (rejection === undefined && live.modelId !== input.modelId) {
         try {
+          if (perf !== undefined) perf.modelWrites += 1;
           await live.agent.setModel(input.modelId);
           live.modelId = input.modelId;
           this.resetThinkingState(live);
@@ -2324,6 +2508,7 @@ export class SessionRegistry {
       if (resolution.level !== null && resolution.level !== live.thinking) {
         const optionId = option?.id ?? thinkingOptionId(configOptions);
         try {
+          if (perf !== undefined) perf.thinkingWrites += 1;
           await live.agent.setConfigOption(optionId, resolution.level);
           live.thinking = resolution.level;
         } catch (error) {
@@ -2343,9 +2528,10 @@ export class SessionRegistry {
         }
       }
     }
+    if (perf !== undefined) perf.configWriteMs += performance.now() - configStart;
     if (isSignalAborted(input.signal)) throw abortErrorOf(input.signal as AbortSignal);
 
-    await this.allowanceGate(live);
+    await this.allowanceGate(live, perf);
 
     const seedNow = live.seedPending;
     if (!seedNow && !plan.seed && plan.mirrorHash !== undefined) {
@@ -2414,14 +2600,17 @@ export class SessionRegistry {
       lastText,
       seed,
     };
+    const prePersistStart = perf === undefined ? 0 : performance.now();
     try {
       await this.persistEntry(live);
     } catch (error) {
+      if (perf !== undefined) perf.preDispatchPersistMs += performance.now() - prePersistStart;
       live.inflight = undefined;
       throw new Error(
         `vibe-agent: delivery state could not be recorded before dispatch (${errorText(error)}); nothing was sent.`,
       );
     }
+    if (perf !== undefined) perf.preDispatchPersistMs += performance.now() - prePersistStart;
     // Shutdown may have started before the marker was written (persistEntry
     // is a no-op once disposed): nothing is dispatched unrecorded.
     if (this.disposed) {
@@ -2452,9 +2641,33 @@ export class SessionRegistry {
     live.bridge.current = this.permissionBridgeFor(live, input);
     live.onEvent.current = (event) => {
       if (live.recovering) return;
+      let firstTextAt: number | null = null;
+      if (perf !== undefined && perf.promptDispatchedAt !== null) {
+        const now = performance.now();
+        if (perf.promptDispatchToFirstEventMs === null) {
+          perf.promptDispatchToFirstEventMs = now - perf.promptDispatchedAt;
+          perf.firstEventCategory = classifySessionUpdate(event);
+        }
+        if (perf.promptDispatchToFirstTextMs === null && isNonEmptyTextUpdate(event)) {
+          perf.promptDispatchToFirstTextMs = now - perf.promptDispatchedAt;
+          firstTextAt = now;
+        }
+      }
       this.noteAcceptance(live, event);
       live.tracker.observe(event);
-      for (const part of converter.handle(event)) input.onPart?.(part);
+      for (const part of converter.handle(event)) {
+        input.onPart?.(part);
+        if (
+          perf !== undefined &&
+          firstTextAt !== null &&
+          perf.firstTextToForwardMs === null &&
+          input.onPart !== undefined &&
+          part.type === "text-delta" &&
+          part.delta.length > 0
+        ) {
+          perf.firstTextToForwardMs = performance.now() - firstTextAt;
+        }
+      }
     };
     live.turnSignal = input.signal;
     live.turnTrace = trace;
@@ -2474,6 +2687,7 @@ export class SessionRegistry {
           input.onPart?.(part);
         }
       }
+      if (perf !== undefined) perf.promptDispatchedAt = performance.now();
       const completion = this.dispatchWithRecovery(live, blocks, input.signal);
       let parkResolve!: () => void;
       const parkPromise = new Promise<void>((resolvePark) => {
@@ -2499,6 +2713,9 @@ export class SessionRegistry {
         ),
         parkPromise.then(() => ({ parked: true as const })),
       ]);
+      if (perf !== undefined && perf.promptDispatchedAt !== null) {
+        perf.promptDispatchToDoneMs = performance.now() - perf.promptDispatchedAt;
+      }
       if ("parked" in raced) {
         return {
           text: converter.text,
@@ -2534,10 +2751,19 @@ export class SessionRegistry {
         stopReason: result.stopReason,
         usage,
       };
+      const postPersistStart = perf === undefined ? 0 : performance.now();
       await this.persistAfterSettle(live);
+      if (perf !== undefined) perf.postSettlePersistMs += performance.now() - postPersistStart;
       void this.followAccount(live);
       return settled;
     } catch (error) {
+      if (
+        perf !== undefined &&
+        perf.promptDispatchedAt !== null &&
+        perf.promptDispatchToDoneMs === null
+      ) {
+        perf.promptDispatchToDoneMs = performance.now() - perf.promptDispatchedAt;
+      }
       await this.handleDispatchFailure(live, error);
       throw isAllowanceExhausted(error)
         ? translatedAllowanceError(live.balance)
@@ -2700,6 +2926,7 @@ export class SessionRegistry {
     existing: Entry | undefined,
     plan: DeliveryPlan,
     onReason?: (reason: TurnReason, force?: boolean) => void,
+    perf?: TurnPerfState,
   ): Promise<LiveEntry> {
     if (this.disposed) {
       throw new Error("vibe-agent: the session registry is disposed");
@@ -2803,10 +3030,30 @@ export class SessionRegistry {
     let agent: VibeAgent;
     let adoptedSpare = false;
     const spare = this.spare;
+    const spareAliveNow =
+      spare !== undefined && this.sameCwd(spare.cwd, input.cwd)
+        ? this.spareAlive(spare.agent)
+        : false;
+    if (perf !== undefined) {
+      if (spare !== undefined && this.sameCwd(spare.cwd, input.cwd)) {
+        perf.spareState = spareAliveNow ? "adopted_ready" : "cold_dead_spare";
+      } else if (spare !== undefined) {
+        perf.spareState = "cold_cwd_mismatch";
+      } else if (this.deps.prestart === false) {
+        perf.spareState = "prestart_disabled";
+      } else if (this.spareWarming) {
+        perf.spareState =
+          this.spareWarmCwd !== undefined && this.sameCwd(this.spareWarmCwd, input.cwd)
+            ? "warming_bypassed_match"
+            : "warming_bypassed_mismatch";
+      } else {
+        perf.spareState = "cold_no_spare";
+      }
+    }
     if (
       spare !== undefined &&
       this.sameCwd(spare.cwd, input.cwd) &&
-      this.spareAlive(spare.agent)
+      spareAliveNow
     ) {
       adoptedSpare = true;
       // Adopt the prestart spare (R17): rewire its holder to this entry,
@@ -2818,11 +3065,15 @@ export class SessionRegistry {
       spare.holder.elicitation = (request: unknown) => runElicitation(request);
       agent = spare.agent;
       entry.untrack = spare.untrack;
+      if (perf !== undefined && this.deps.prestart !== false && !this.spareWarming && !this.disposed) {
+        perf.replacementSpareTriggered = true;
+      }
       this.warmSpare(input.cwd);
     } else {
       if (spare !== undefined && this.sameCwd(spare.cwd, input.cwd)) {
         await this.disposeSpare(spare);
       }
+      const spawnStart = perf === undefined ? 0 : performance.now();
       agent = await createAgent({
         projectDir: input.cwd,
         // No client fs/terminal in plugin mode (see language-model.ts).
@@ -2844,7 +3095,17 @@ export class SessionRegistry {
         ...(this.deps.agentArgs === undefined ? {} : { args: [...this.deps.agentArgs] }),
         ...(this.startedConfig() === undefined ? {} : { config: this.startedConfig() }),
       });
+      if (perf !== undefined) perf.childSpawnInitMs += performance.now() - spawnStart;
       entry.untrack = this.deps.trackAgent?.(agent) ?? null;
+      if (
+        perf !== undefined &&
+        this.deps.prestart !== false &&
+        !this.disposed &&
+        ((this.spare !== undefined && !this.sameCwd(this.spare.cwd, input.cwd)) ||
+          (this.spare === undefined && !this.spareWarming))
+      ) {
+        perf.replacementSpareTriggered = true;
+      }
       this.followSpare(input.cwd);
     }
     if (this.disposed) {
@@ -2872,10 +3133,13 @@ export class SessionRegistry {
       retired.vibeSessionId.length > 0 &&
       (retired.inflight !== undefined || (!plan.seed && !plan.restart));
     let opened = false;
+    let triedLoad = false;
     if (needsLoad && retired !== null) {
+      triedLoad = true;
       entry.replayTexts = [];
       let loaded: Awaited<ReturnType<VibeAgent["session"]["load"]>> | undefined;
       let loadError: unknown;
+      const loadStart = perf === undefined ? 0 : performance.now();
       try {
         loaded = await agent.session.load(retired.vibeSessionId, {
           mcpServers: [...bridgeServers],
@@ -2883,6 +3147,7 @@ export class SessionRegistry {
       } catch (error) {
         loadError = error;
       }
+      if (perf !== undefined) perf.sessionOpenMs += performance.now() - loadStart;
       const replay = entry.replayTexts;
       entry.replayTexts = null;
       if (this.disposed) {
@@ -2920,6 +3185,7 @@ export class SessionRegistry {
         entry.vibeSessionId = loaded.sessionId;
         entry.workspaceTrust = loaded.workspaceTrust;
         opened = true;
+        if (perf !== undefined) perf.sessionOpenKind = "load";
         if (retired.inflight !== undefined) {
           this.confirmInflight(entry, retired.inflight, replay ?? []);
           if (entry.stale) {
@@ -2932,9 +3198,14 @@ export class SessionRegistry {
     }
     if (!opened) {
       onReason?.(adoptedSpare ? "adopted_prewarm" : "created_initial");
+      const createStart = perf === undefined ? 0 : performance.now();
       const created = await agent.createSession({
         mcpServers: [...bridgeServers],
       });
+      if (perf !== undefined) {
+        perf.sessionOpenMs += performance.now() - createStart;
+        perf.sessionOpenKind = triedLoad ? "load_then_create" : "create";
+      }
       if (this.disposed) {
         throw new Error("vibe-agent: the session registry is disposed");
       }
@@ -3034,33 +3305,40 @@ export class SessionRegistry {
    * allowlisted ACP extension reads only. Failures refuse before dispatch;
    * the raw responses are never logged, persisted or forwarded.
    */
-  private async allowanceGate(live: LiveEntry): Promise<void> {
+  private async allowanceGate(live: LiveEntry, perf?: TurnPerfState): Promise<void> {
     if (this.deps.readIdentity === undefined || this.deps.readAccount === undefined) return;
-    if (live.checkedModel !== live.modelId || live.balance === undefined) {
-      live.balance = await readBalance(
-        { readIdentity: this.deps.readIdentity, readAccount: this.deps.readAccount },
-        live.agent,
-        live.vibeSessionId,
-      );
-      live.checkedModel = live.modelId;
-    }
-    const balance = live.balance;
-    if (balance.usage !== undefined && balance.usage >= 100 && this.deps.allowPayg !== true) {
-      // A reset day in the past means the period rolled over: re-read once
-      // and judge on the fresh figure; a failed re-read keeps the refusal.
-      if (allowanceResetPassed(balance)) {
-        try {
-          const account = await this.deps.readAccount(live.agent, live.vibeSessionId);
-          const identity = await this.deps.readIdentity(live.agent, live.vibeSessionId);
-          live.balance = decideAllowance(identity, account);
-          live.checkedModel = live.modelId;
-        } catch {
-          // Keep the old reading; the refusal below stands.
-        }
+    const gateStart = perf === undefined ? 0 : performance.now();
+    try {
+      if (live.checkedModel !== live.modelId || live.balance === undefined) {
+        if (perf !== undefined) perf.allowanceCheckCount += 1;
+        live.balance = await readBalance(
+          { readIdentity: this.deps.readIdentity, readAccount: this.deps.readAccount },
+          live.agent,
+          live.vibeSessionId,
+        );
+        live.checkedModel = live.modelId;
       }
-      // Inside the !== true branch above, PAYG is not enabled.
-      const refusal = allowanceRefusal(live.balance, false);
-      if (refusal !== null) throw new Error(refusal);
+      const balance = live.balance;
+      if (balance.usage !== undefined && balance.usage >= 100 && this.deps.allowPayg !== true) {
+        // A reset day in the past means the period rolled over: re-read once
+        // and judge on the fresh figure; a failed re-read keeps the refusal.
+        if (allowanceResetPassed(balance)) {
+          try {
+            if (perf !== undefined) perf.allowanceCheckCount += 1;
+            const account = await this.deps.readAccount(live.agent, live.vibeSessionId);
+            const identity = await this.deps.readIdentity(live.agent, live.vibeSessionId);
+            live.balance = decideAllowance(identity, account);
+            live.checkedModel = live.modelId;
+          } catch {
+            // Keep the old reading; the refusal below stands.
+          }
+        }
+        // Inside the !== true branch above, PAYG is not enabled.
+        const refusal = allowanceRefusal(live.balance, false);
+        if (refusal !== null) throw new Error(refusal);
+      }
+    } finally {
+      if (perf !== undefined) perf.allowanceCheckMs += performance.now() - gateStart;
     }
   }
 
