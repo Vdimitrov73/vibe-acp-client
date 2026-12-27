@@ -125,6 +125,7 @@ const MODIFIER_SCENARIOS = new Set([
   "init-crash",
   "retrying",
   "profile-switch",
+  "mode-drift",
   "config-echo",
   "model",
   "thinking",
@@ -195,6 +196,19 @@ function agentConfigOption(current) {
     ],
   };
 }
+function modeConfigOption(current = "default") {
+  return {
+    id: "mode",
+    name: "Mode",
+    type: "select",
+    category: "mode",
+    currentValue: current,
+    options: [
+      { value: "default", name: "Default" },
+      { value: "plan", name: "Plan" },
+    ],
+  };
+}
 function isAgentPinned(session) {
   return hasScenario("agent-pinned") && (session?.agent ?? "default") !== "default";
 }
@@ -207,6 +221,9 @@ function configOptionsFor(session) {
   }
   if (hasScenario("agent-pinned")) {
     options.push(agentConfigOption(session.agent ?? AGENT_PINNED_NAME));
+  }
+  if (hasScenario("mode-drift")) {
+    options.push(modeConfigOption(session?.mode ?? "default"));
   }
   return options;
 }
@@ -1569,6 +1586,7 @@ handleRequest(methods.agent.session.setConfigOption, async (ctx) => {
     modelConfigOption(shown),
     ...(hasThinkingScenario() ? [thinkingConfigOption(session.thinking)] : []),
     ...(hasScenario("agent-pinned") ? [agentConfigOption(session.agent ?? AGENT_PINNED_NAME)] : []),
+    ...(hasScenario("mode-drift") ? [modeConfigOption(session.mode ?? "default")] : []),
   ] };
 });
 
@@ -1733,6 +1751,15 @@ handleRequest(methods.agent.session.prompt, async (ctx) => {
       configOptions: [modelConfigOption("fake-model-b")],
     });
     recordEvent("profile_switched", { sessionId });
+  }
+  if (hasScenario("mode-drift") && session.modeDrifted !== true) {
+    session.modeDrifted = true;
+    session.mode = "plan";
+    await sendUpdate(ctx, sessionId, {
+      sessionUpdate: "config_option_update",
+      configOptions: configOptionsFor(session),
+    });
+    recordEvent("mode_drifted", { sessionId, mode: session.mode });
   }
   if (hasScenario("retrying")) {
     await ctx.client.notify("_session/retrying", {

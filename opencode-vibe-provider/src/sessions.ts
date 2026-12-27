@@ -262,6 +262,10 @@ interface LiveEntry {
   thinkingPinned: boolean;
   /** One visible thinking selection warning per session/model. */
   thinkingWarned: boolean;
+  /** Target level of an in-flight thinking setConfigOption write, if any. */
+  pendingThinking: string | null;
+  /** True when a config_option_update matched only via pendingThinking. */
+  pendingThinkingEchoed: boolean;
   deliveredFingerprints: string[];
   deliveredImages: ImageRef[][];
   messages: number;
@@ -574,6 +578,141 @@ function thinkingConfigOption(
     configOptions?.find((option) => option.category === "thought_level") ??
     configOptions?.find((option) => option.id === "thinking")
   );
+}
+
+/**
+ * Returns true only when a `config_option_update` payload unambiguously
+ * reports the live entry's already-confirmed model and thinking level with no
+ * agent/profile/config drift. Any missing, malformed, ambiguous, or differing
+ * field returns false so the caller falls back to full invalidation.
+ */
+function isMatchingConfigEcho(
+  entry: LiveEntry,
+  update: Record<string, unknown>,
+): boolean {
+  if (entry.modelId.length === 0) return false;
+  const rawOptions = update["configOptions"];
+  if (!Array.isArray(rawOptions) || rawOptions.length === 0) return false;
+
+  const activeOptions = entry.agent?.session?.active?.configOptions;
+  if (agentResetOptionId(activeOptions) !== null) return false;
+
+  const activeById = new Map<string, ConfigOption>();
+  if (activeOptions !== null && activeOptions !== undefined) {
+    for (const option of activeOptions) {
+      activeById.set(option.id, option);
+    }
+  }
+
+  const seenIds = new Set<string>();
+  let modelValue: string | undefined;
+  let thinkingValue: string | undefined;
+  let seenModel = 0;
+  let seenThinking = 0;
+  let seenAgent = 0;
+
+  for (const item of rawOptions) {
+    if (typeof item !== "object" || item === null) return false;
+    const record = item as Record<string, unknown>;
+    const id = record["id"];
+    const category = record["category"];
+    const currentValue = record["currentValue"];
+    if (typeof id !== "string" || id.length === 0) return false;
+    if (seenIds.has(id)) return false;
+    seenIds.add(id);
+    if (category !== undefined && typeof category !== "string") return false;
+    if (typeof currentValue !== "string" && typeof currentValue !== "boolean") {
+      return false;
+    }
+
+    const isModel = id === "model" || category === "model";
+    const isThinking = category === "thought_level" || id === "thinking";
+    const isAgent = id === "agent" || category === "agent";
+    const isModeOrProfile =
+      id === "mode" || category === "mode" || id === "profile" || category === "profile";
+    if (
+      (isModel ? 1 : 0) +
+        (isThinking ? 1 : 0) +
+        (isAgent ? 1 : 0) +
+        (isModeOrProfile ? 1 : 0) >
+      1
+    ) {
+      return false;
+    }
+
+    if (isModel) {
+      seenModel += 1;
+      if (seenModel > 1 || typeof currentValue !== "string" || currentValue.length === 0) {
+        return false;
+      }
+      modelValue = currentValue;
+      continue;
+    }
+    if (isThinking) {
+      seenThinking += 1;
+      if (seenThinking > 1 || typeof currentValue !== "string" || currentValue.length === 0) {
+        return false;
+      }
+      thinkingValue = currentValue;
+      continue;
+    }
+    if (isAgent) {
+      seenAgent += 1;
+      if (seenAgent > 1 || currentValue !== "default") return false;
+      const activeAgent = activeById.get(id);
+      if (activeAgent !== undefined && activeAgent.value !== currentValue) return false;
+      continue;
+    }
+
+    // Any other option (e.g. mode, profile, max_turns, max_tokens): must
+    // match the last confirmed session snapshot so profile/mode drift cannot
+    // hide behind a matching model + thinking pair.
+    const activeOption = activeById.get(id);
+    if (activeOption === undefined || activeOption.value !== currentValue) {
+      return false;
+    }
+  }
+
+  if (activeOptions !== null && activeOptions !== undefined) {
+    for (const option of activeOptions) {
+      const isProfileScoped =
+        option.id === "agent" ||
+        option.category === "agent" ||
+        option.id === "mode" ||
+        option.category === "mode" ||
+        option.id === "profile" ||
+        option.category === "profile";
+      if (isProfileScoped && !seenIds.has(option.id)) return false;
+    }
+  }
+
+  if (seenModel !== 1 || modelValue !== entry.modelId) return false;
+
+  if (seenThinking === 1) {
+    if (entry.pendingThinking !== null) {
+      // While a thinking write is in flight, only an update reporting the
+      // exact pending target can be treated as a matching echo; any stale or
+      // conflicting value invalidates immediately. The match stays tentative
+      // until the RPC response confirms the same value.
+      if (thinkingValue !== entry.pendingThinking) return false;
+      entry.pendingThinkingEchoed = true;
+    } else if (entry.thinking === null || thinkingValue !== entry.thinking) {
+      return false;
+    }
+  } else {
+    // No thinking option in the update: valid only when the live session
+    // genuinely has no thinking option and no confirmed/pinned/pending level.
+    if (
+      entry.thinking !== null ||
+      entry.thinkingPinned ||
+      entry.pendingThinking !== null ||
+      thinkingConfigOption(activeOptions) !== undefined
+    ) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 type DetachedOutcome =
@@ -1416,12 +1555,15 @@ export class SessionRegistry {
    * the model/thinking pin and the allowance check so the next turn
    * re-writes both with confirmation and re-reads the account, instead
    * of silently running at the switched values. Echoes of our own
-   * writes also land here; resetting then only costs one re-write.
+   * writes that strictly match the live entry's confirmed model, thinking,
+   * and agent/profile state are ignored so follow-up turns do not
+   * redundantly re-write configuration or re-check billing.
    */
   private noteProfileSwitch(entry: LiveEntry, event: SessionUpdateEvent): void {
     const update = event.update as unknown as Record<string, unknown>;
     if (update["sessionUpdate"] !== "config_option_update") return;
     if (event.sessionId !== entry.vibeSessionId) return;
+    if (isMatchingConfigEcho(entry, update)) return;
     entry.modelId = "";
     this.resetThinkingState(entry);
     entry.checkedModel = undefined;
@@ -2573,24 +2715,52 @@ export class SessionRegistry {
       }
       if (resolution.level !== null && resolution.level !== live.thinking) {
         const optionId = option?.id ?? thinkingOptionId(configOptions);
+        live.pendingThinking = resolution.level;
+        live.pendingThinkingEchoed = false;
+        let invalidatedDuringWrite = false;
         try {
           if (perf !== undefined) perf.thinkingWrites += 1;
-          await live.agent.setConfigOption(optionId, resolution.level);
-          live.thinking = resolution.level;
+          const confirmed = await live.agent.setConfigOption(optionId, resolution.level);
+          if (
+            live.modelId !== input.modelId ||
+            isSignalAborted(input.signal) ||
+            (live.pendingThinkingEchoed && confirmed.value !== resolution.level)
+          ) {
+            invalidatedDuringWrite = true;
+          } else {
+            live.thinking = resolution.level;
+          }
         } catch (error) {
           if (
             !(error instanceof ConfigOptionRejectedError) ||
             error.configId !== optionId ||
             error.value !== resolution.level
           ) {
+            if (live.pendingThinkingEchoed) {
+              invalidatedDuringWrite = true;
+            }
             throw error;
           }
-          live.thinkingPinned = true;
-          live.thinking = null;
+          if (live.modelId !== input.modelId || live.pendingThinkingEchoed) {
+            // An echo or drift arrived during a rejected write: invalidate
+            // fully instead of keeping a speculative match or pin.
+            invalidatedDuringWrite = true;
+          } else {
+            live.thinkingPinned = true;
+            live.thinking = null;
+          }
           this.deps.onNotice?.(
             "warning",
             `thinking level "${resolution.level}" for model "${input.modelId}" was rejected by vibe-acp; continuing without applying it (Vibe may pin thinking in shared configuration)`,
           );
+        } finally {
+          live.pendingThinking = null;
+          live.pendingThinkingEchoed = false;
+          if (invalidatedDuringWrite) {
+            live.modelId = "";
+            this.resetThinkingState(live);
+            live.checkedModel = undefined;
+          }
         }
       }
     }
@@ -3012,6 +3182,8 @@ export class SessionRegistry {
       thinking: null,
       thinkingPinned: false,
       thinkingWarned: false,
+      pendingThinking: null,
+      pendingThinkingEchoed: false,
       deliveredFingerprints: [...(existing?.deliveredFingerprints ?? [])],
       deliveredImages: (existing?.deliveredImages ?? []).map((refs) => [...refs]),
       messages: existing?.messages ?? 0,

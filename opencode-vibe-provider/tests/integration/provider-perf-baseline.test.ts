@@ -575,9 +575,9 @@ describe("offline provider performance baseline (actual provider + fake-agent)",
 
     // E1: matching async config-echo (vibe-acp 3.2.7 ordering: RPC response
     // returns first, matching config_option_update notification arrives 15ms
-    // later). On the current v0.5.9 baseline, noteProfileSwitch wipes modelId,
-    // thinking, and checkedModel unconditionally, so Turn 2 with the exact same
-    // model and thinking still re-runs model write, thinking write, and billing.
+    // later). noteProfileSwitch recognizes the strict matching echo and keeps
+    // modelId, thinking, and checkedModel intact, so Turn 2 with the exact same
+    // model and thinking performs 0 config writes and 0 allowance checks.
     const hEcho = await startProviderHarness({
       scenarios: ["multi-prompt", "model", "thinking", "config-echo"],
       prestart: false,
@@ -605,21 +605,21 @@ describe("offline provider performance baseline (actual provider + fake-agent)",
     expect(e1t1?.modelWrites).toBe(1);
     expect(e1t1?.thinkingWrites).toBe(1);
     expect(e1t1?.allowanceCheckCount).toBe(1);
-    // Baseline behavior reproduced: same model + same thinking still triggers all 3.
+    // Opt #2: matching echo preserves pins and allowance check on Turn 2.
     expect(e1t2?.reason).toBe("reused");
-    expect(e1t2?.modelWrites).toBe(1);
-    expect(e1t2?.thinkingWrites).toBe(1);
-    expect(e1t2?.allowanceCheckCount).toBe(1);
+    expect(e1t2?.modelWrites).toBe(0);
+    expect(e1t2?.thinkingWrites).toBe(0);
+    expect(e1t2?.allowanceCheckCount).toBe(0);
     const echoSetConfigs = hEcho.events().filter((e) => e["event"] === "set_config_option");
-    expect(echoSetConfigs).toHaveLength(4); // 2 on Turn 1 + 2 redundant on Turn 2.
+    expect(echoSetConfigs).toHaveLength(2); // 2 on Turn 1, 0 on Turn 2.
     await hEcho.teardown();
     cleanups.pop();
 
-    // E2: actual model/thinking change (without config-echo) legitimately writes both + re-checks.
+    // E2: actual model/thinking change (even with config-echo enabled) legitimately writes both + re-checks.
     const hChange = await startProviderHarness({
-      scenarios: ["multi-prompt", "model", "thinking"],
+      scenarios: ["multi-prompt", "model", "thinking", "config-echo"],
       prestart: false,
-      delays: { setConfigMs: 20, billingMs: 20 },
+      delays: { setConfigMs: 20, billingMs: 20, configEchoMs: 15 },
     });
     await hChange.runTurn({
       sessionID: "ses-case-e2",
@@ -627,6 +627,10 @@ describe("offline provider performance baseline (actual provider + fake-agent)",
       thinking: "high",
       messages: ["turn 1"],
     });
+    await waitFor(
+      () => hChange.events().filter((e) => e["event"] === "config_echo_sent").length >= 2,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
     await hChange.runTurn({
       sessionID: "ses-case-e2",
       modelId: "fake-model-b",
@@ -885,6 +889,92 @@ describe("offline provider performance baseline (actual provider + fake-agent)",
     expect(adoptedReady[0]?.childSpawnInitMs).toBe(0);
     expect(adoptedWarming[0]?.childSpawnInitMs).toBeGreaterThanOrEqual(150);
     expect(h.events().filter((e) => e["event"] === "session_new")).toHaveLength(2);
+
+    await h.teardown();
+    cleanups.pop();
+    expect(await waitForFakeAgentCount(before)).toBeLessThanOrEqual(before);
+  });
+
+  it("Opt #2 regression: pre-existing mode option drift invalidates through real reducer/event path while model and thinking stay unchanged", async () => {
+    const before = await fakeAgentProcesses();
+    const agents: VibeAgent[] = [];
+    const h = await startProviderHarness({
+      scenarios: ["multi-prompt", "model", "thinking", "mode-drift"],
+      prestart: false,
+      delays: { setConfigMs: 15, billingMs: 15 },
+      createAgent: async (options) => {
+        const agent = await createVibeAgent(options);
+        agents.push(agent);
+        return agent;
+      },
+    });
+
+    await h.runTurn({
+      sessionID: "ses-mode-drift-real",
+      modelId: "fake-model-a",
+      thinking: "high",
+      messages: ["turn 1"],
+    });
+
+    expect(agents).toHaveLength(1);
+    const agent = agents[0]!;
+    expect(h.events().some((e) => e["event"] === "mode_drifted")).toBe(true);
+    // Real reducer/event ordering proof:
+    // 1. SessionManager.routeUpdate -> StateStore.applyUpdate -> reduceSessionUpdate
+    //    already applied the incoming config_option_update to store.getState().configOptions.
+    const storeMode = agent.store.getState().configOptions.find((o) => o.id === "mode")?.value;
+    expect(storeMode).toBe("plan");
+    // 2. agent.session.active.configOptions still holds the previous RPC-confirmed snapshot
+    //    ("default"), so noteProfileSwitch compared incoming "plan" against "default" and invalidated.
+    const activeModeBeforeTurn2 = agent.session.active?.configOptions?.find(
+      (o) => o.id === "mode",
+    )?.value;
+    expect(activeModeBeforeTurn2).toBe("default");
+
+    await h.runTurn({
+      sessionID: "ses-mode-drift-real",
+      modelId: "fake-model-a",
+      thinking: "high",
+      messages: ["turn 1", "turn 2 after mode drift"],
+    });
+    // Turn 2's re-writes refresh active.configOptions to "plan"; Turn 3 then reuses cleanly.
+    const activeModeAfterTurn2 = agent.session.active?.configOptions?.find(
+      (o) => o.id === "mode",
+    )?.value;
+    expect(activeModeAfterTurn2).toBe("plan");
+
+    await h.runTurn({
+      sessionID: "ses-mode-drift-real",
+      modelId: "fake-model-a",
+      thinking: "high",
+      messages: ["turn 1", "turn 2 after mode drift", "turn 3 steady"],
+    });
+
+    const [t1, t2, t3] = h.turnPerfs();
+    expect(t1?.modelWrites).toBe(1);
+    expect(t1?.thinkingWrites).toBe(1);
+    expect(t1?.allowanceCheckCount).toBe(1);
+
+    expect(t2?.reason).toBe("reused");
+    expect(t2?.modelWrites).toBe(1);
+    expect(t2?.thinkingWrites).toBe(1);
+    expect(t2?.allowanceCheckCount).toBe(1);
+
+    expect(t3?.reason).toBe("reused");
+    expect(t3?.modelWrites).toBe(0);
+    expect(t3?.thinkingWrites).toBe(0);
+    expect(t3?.allowanceCheckCount).toBe(0);
+
+    // Verify Turn 2's re-writes happened BEFORE Turn 2's session_prompt on the wire.
+    const events = h.events();
+    const promptIndices = events
+      .map((e, i) => (e["event"] === "session_prompt" ? i : -1))
+      .filter((i) => i >= 0);
+    expect(promptIndices).toHaveLength(3);
+    const betweenP1AndP2 = events
+      .slice(promptIndices[0]! + 1, promptIndices[1]!)
+      .map((e) => e["event"]);
+    expect(betweenP1AndP2.filter((e) => e === "set_config_option")).toHaveLength(2);
 
     await h.teardown();
     cleanups.pop();
