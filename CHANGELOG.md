@@ -4,6 +4,63 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.9] - 2026-12-26
+
+### Security
+
+- **Breaking:** `binary`, `args` and `bridgeBinary` are now user-global
+  `vibe-agent.json` settings (`FILE_ONLY_KEYS`), no longer shared with plugin
+  options. Passed as plugin options in `opencode.json` they are refused with a
+  warning, so a project config can no longer choose what gets executed. To
+  upgrade, move these keys to `vibe-agent.json` in the global OpenCode config
+  directory.
+- On POSIX, the host-tools bridge socket is created inside a new owner-only
+  (`0700`) per-instance temp directory, which is removed when the bridge stops
+  or fails to listen.
+- A bridge frame that is not a JSON object, or an error while handling one, now
+  drops that connection with a warning naming only the error type, instead of
+  being skipped or escaping into the host process.
+- Bridge token checks compare UTF-8 byte lengths, so a crafted token can no
+  longer make the constant-time comparison throw.
+
+### Changed
+
+- Combining `--check` with `--refresh-catalog` is now a usage error (exit 2).
+- Documentation links in the provider README are now absolute GitHub URLs, so
+  they resolve from the npm package page.
+
+### Fixed
+
+- A session store that exists but cannot be read now fails the turn with
+  nothing sent (after a brief retry) instead of reading as empty and being
+  overwritten, and no longer lets the attachment sweep run against it.
+- Each process saves only the session rows it changed, so processes sharing
+  `vibe-agent-sessions.json` keep each other's sessions.
+- The 50-row session cap keeps the newest rows, protecting in-flight and then
+  stale ones.
+- After a parked tool call, follow-up messages are located by position, so a
+  repeated reply such as "yes" is no longer dropped. Their images are now
+  forwarded, and an exhausted allowance is reported with the usual error.
+- Restart recovery no longer accepts an empty message as proof that a turn was
+  delivered.
+- A turn still in flight at shutdown keeps its marker so the next start verifies
+  it, and nothing is dispatched once the session registry is disposed.
+- Permission requests still reach the user while a call is parked and through
+  the resumed turn; requests from an abandoned parked turn are denied.
+- The server and TUI plugins derive the same catalog cache key from the
+  resolved `vibe-acp` executable.
+- Discovery children honor `startupTimeoutMs`, are reaped with the provider's
+  other children, and are killed on unload without caching a partial result.
+- Models advertise image input only when the runtime accepts images and the
+  model is not marked text-only.
+- `--check` is bounded by the configured `startupTimeoutMs` (default 45 s)
+  instead of a fixed 45 s.
+
+### Known limitations
+
+- Two processes driving the same session are still last-writer-wins, because
+  session rows are loaded once per process.
+
 ## [0.5.8] - 2026-12-26
 
 ### Security
