@@ -984,7 +984,11 @@ export class SessionRegistry {
     await this.ensureLoaded().catch(() => undefined);
     const entries = [...this.entries.values()];
     for (const [sessionID, entry] of this.entries) {
-      if (entry.kind === "live") this.entries.set(sessionID, this.toRetired(entry));
+      // A turn still in flight keeps its marker on disk, so the next start
+      // verifies the delivery instead of silently resending it.
+      if (entry.kind === "live") {
+        this.entries.set(sessionID, this.toRetired(entry, { keepInflight: true }));
+      }
     }
     await this.persistAll().catch(() => undefined);
     this.entries.clear();
@@ -1051,6 +1055,8 @@ export class SessionRegistry {
     const park = entry.park;
     if (park === undefined) return;
     entry.park = undefined;
+    // The abandoned turn keeps running unobserved: its asks now fail closed.
+    entry.bridge.current = null;
     try {
       this.deps.bridge?.reply(entry.sessionID, park.rpcId, {
         ok: false,
@@ -1882,6 +1888,7 @@ export class SessionRegistry {
       live.activeTurn = undefined;
       live.turnInFlight = false;
       live.inflight = undefined;
+      live.bridge.current = null;
       live.onEvent.current = null;
       live.turnSignal = undefined;
       live.recovering = false;
@@ -1889,6 +1896,9 @@ export class SessionRegistry {
     }
     const reply = extractToolReply(input.prompt, park.id);
     live.park = undefined;
+    // Vibe resumes as soon as the reply lands, so its permission asks are
+    // bound to this request (signal, agent) first.
+    live.bridge.current = this.permissionBridgeFor(live, input);
     try {
       this.deps.bridge?.reply(live.sessionID, park.rpcId, reply);
     } catch {
@@ -2029,6 +2039,10 @@ export class SessionRegistry {
           `vibe-agent: delivery state could not be recorded before dispatch (${errorText(error)}); nothing was sent.`,
         );
       }
+      if (this.disposed) {
+        live.inflight = undefined;
+        throw new Error("vibe-agent: the session registry is disposed; nothing was sent.");
+      }
       if (signal?.aborted === true) {
         live.inflight = undefined;
         await this.persistEntry(live).catch(() => undefined);
@@ -2069,6 +2083,7 @@ export class SessionRegistry {
         live.onEvent.current = null;
       }
       if (live.activeTurn === active) live.activeTurn = undefined;
+      live.bridge.current = null;
       live.turnInFlight = false;
       live.turnSignal = undefined;
       live.recovering = false;
@@ -2407,6 +2422,12 @@ export class SessionRegistry {
         `vibe-agent: delivery state could not be recorded before dispatch (${errorText(error)}); nothing was sent.`,
       );
     }
+    // Shutdown may have started before the marker was written (persistEntry
+    // is a no-op once disposed): nothing is dispatched unrecorded.
+    if (this.disposed) {
+      live.inflight = undefined;
+      throw new Error("vibe-agent: the session registry is disposed; nothing was sent.");
+    }
     // An abort may land while the marker is being persisted; nothing has
     // been dispatched yet, so clear the marker instead of retiring the
     // session as unverified.
@@ -2428,21 +2449,7 @@ export class SessionRegistry {
         ];
 
     const converter = new TurnConverter();
-    live.bridge.current =
-      this.deps.permission === undefined
-        ? null
-        : createPermissionBridge({
-            assert: (assertInput) =>
-              this.deps.permission?.permission.assert(assertInput) ??
-              Promise.reject(new Error("permission surface unavailable")),
-            context: {
-              sessionID: input.sessionID,
-              cwd: input.cwd,
-              ...(input.agentName === undefined ? {} : { agent: input.agentName }),
-            },
-            hostTools: live.advertTools.map((tool) => tool.name),
-            signal: input.signal ?? new AbortController().signal,
-          });
+    live.bridge.current = this.permissionBridgeFor(live, input);
     live.onEvent.current = (event) => {
       if (live.recovering) return;
       this.noteAcceptance(live, event);
@@ -2536,14 +2543,15 @@ export class SessionRegistry {
         ? translatedAllowanceError(live.balance)
         : error;
     } finally {
-      live.bridge.current = null;
       if (live.park === undefined) {
+        live.bridge.current = null;
         live.onEvent.current = null;
         live.activeTurn = undefined;
         live.turnInFlight = false;
       }
       // Parked: the turn is still in flight on the detached completion;
-      // turnInFlight stays true until continueParked settles it.
+      // turnInFlight stays true until continueParked settles it, and the
+      // permission bridge stays up for asks made meanwhile.
       live.turnSignal = undefined;
       live.recovering = false;
       if (
@@ -2594,12 +2602,33 @@ export class SessionRegistry {
     }
   }
 
+  /** Host permission asks for one request's turn; null without a host surface. */
+  private permissionBridgeFor(
+    live: LiveEntry,
+    input: SessionRunInput,
+  ): LiveEntry["bridge"]["current"] {
+    if (this.deps.permission === undefined) return null;
+    return createPermissionBridge({
+      assert: (assertInput) =>
+        this.deps.permission?.permission.assert(assertInput) ??
+        Promise.reject(new Error("permission surface unavailable")),
+      context: {
+        sessionID: input.sessionID,
+        cwd: input.cwd,
+        ...(input.agentName === undefined ? {} : { agent: input.agentName }),
+      },
+      hostTools: live.advertTools.map((tool) => tool.name),
+      signal: input.signal ?? new AbortController().signal,
+    });
+  }
+
   /** Settles a failed dispatch by failure class (see header failure rules). */
   private async handleDispatchFailure(live: LiveEntry, error: unknown): Promise<void> {
     live.turnInFlight = false;
     if (this.disposed) {
-      // Registry teardown already disposed this agent and cleared its entry.
-      live.inflight = undefined;
+      // disposeAll may not have snapshotted this entry yet: only proven
+      // non-delivery may clear the marker.
+      if (isAllowanceExhausted(error) || isPreAdmission(error)) live.inflight = undefined;
       return;
     }
     if (isAllowanceExhausted(error)) {

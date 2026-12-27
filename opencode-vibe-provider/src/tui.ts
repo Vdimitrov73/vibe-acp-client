@@ -15,6 +15,7 @@
 
 import { homedir } from "node:os";
 import {
+  catalogCacheIdentity,
   discoverModels,
   NOT_INSTALLED_MODEL,
   type Discovery,
@@ -289,6 +290,8 @@ export function createTuiPlugin(deps: TuiPluginDeps = {}) {
       const shown = new Set<string>();
       let startupWarnings = new Set<string>(fileResult.warnings);
       let disposed = false;
+      // Kills this process's discovery children when the plugin is disposed.
+      const discoveryAbort = new AbortController();
 
       const relay = (payload: unknown): void => {
         if (disposed) return;
@@ -337,7 +340,9 @@ export function createTuiPlugin(deps: TuiPluginDeps = {}) {
               ...(options.args === undefined ? {} : { agentArgs: options.args }),
               ...(options.minVersion === undefined ? {} : { minVersion: options.minVersion }),
               cachePath: deps.catalogCachePath ?? catalogCachePath(env, home),
-              cacheKey: options.binary ?? "path-default",
+              ...(await catalogCacheIdentity(options.binary)),
+              startupTimeoutMs: options.startupTimeoutMs,
+              signal: discoveryAbort.signal,
               ...(deps.now === undefined ? {} : { now: deps.now }),
             });
           } catch (error) {
@@ -390,6 +395,7 @@ export function createTuiPlugin(deps: TuiPluginDeps = {}) {
 
       return async () => {
         disposed = true;
+        discoveryAbort.abort();
         try {
           unsubscribe?.();
         } catch {

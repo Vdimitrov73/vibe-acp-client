@@ -133,10 +133,9 @@ function modelInfo(input: {
     capabilities: {
       ...capabilities,
       tools: true,
-      input:
-        input.vision === false || (input.vision === undefined && !input.image)
-          ? ["text"]
-          : ["text", "image"],
+      // Both must agree, as in delivery: the runtime accepts image blocks and
+      // the model is not catalogue-marked text-only.
+      input: !input.image || input.vision === false ? ["text"] : ["text", "image"],
       output: ["text"],
     },
     limit: {

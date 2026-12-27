@@ -25,7 +25,6 @@ import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { Plugin } from "@opencode/plugin";
 import {
-  discoverExecutable,
   installReapOnlyGuard,
   type VibeAgent,
   type VibeCoreOptions,
@@ -33,7 +32,12 @@ import {
 import { shouldRefreshCatalog } from "./catalog-cache.js";
 import { COMPACTION_FALLBACK, compactSummary } from "./compaction.js";
 import { readPrices, type Price } from "./cost.js";
-import { discoverModels, type Discovery } from "./discovery.js";
+import {
+  catalogCacheIdentity,
+  discoverModels,
+  type Discovery,
+  type DiscoveryDeps,
+} from "./discovery.js";
 import {
   CWD_HEADER,
   VibeLanguageModel,
@@ -78,18 +82,7 @@ type AgentProcessManager = Parameters<typeof installReapOnlyGuard>[0];
 
 export interface ProviderPluginDeps {
   readonly createAgent?: (options: VibeCoreOptions) => Promise<VibeAgent>;
-  readonly discover?: (deps: {
-    readonly createAgent?: (options: VibeCoreOptions) => Promise<VibeAgent>;
-    readonly projectDir: string;
-    readonly executablePath?: string;
-    readonly agentArgs?: readonly string[];
-    readonly env?: Readonly<Record<string, string | undefined>>;
-    readonly cachePath?: string;
-    readonly cacheKey?: string;
-    readonly resolvedExecutablePath?: string;
-    readonly refreshCatalog?: boolean;
-    readonly now?: () => number;
-  }) => Promise<Discovery>;
+  readonly discover?: (deps: DiscoveryDeps) => Promise<Discovery>;
   /** Directory discovery runs in; defaults to the server process cwd. */
   readonly projectDir?: string;
   /** Settings file override (tests); defaults to the config-dir file. */
@@ -389,15 +382,8 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
           taskCharsForContext(contextByModel.get(modelId)),
       };
 
-      let resolvedExecutablePath: string | undefined;
-      try {
-        const resolved = await discoverExecutable(options.binary);
-        if (resolved.found && resolved.executablePath !== null) {
-          resolvedExecutablePath = resolved.executablePath;
-        }
-      } catch {
-        // Discovery itself reports the not-installed placeholder below.
-      }
+      // Outlives setup() as a background refresh, so teardown can abort it.
+      const discoveryAbort = new AbortController();
       const discovery = await discover({
         projectDir,
         ...(createAgent === undefined ? {} : { createAgent }),
@@ -406,8 +392,10 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         ...(providerEnv === undefined ? {} : { env: providerEnv }),
         ...(options.minVersion === undefined ? {} : { minVersion: options.minVersion }),
         cachePath: deps.catalogCachePath ?? catalogCachePath(),
-        cacheKey: options.binary ?? "path-default",
-        ...(resolvedExecutablePath === undefined ? {} : { resolvedExecutablePath }),
+        ...(await catalogCacheIdentity(options.binary)),
+        startupTimeoutMs: options.startupTimeoutMs,
+        trackAgent,
+        signal: discoveryAbort.signal,
         refreshCatalog: deps.refreshCatalog ?? shouldRefreshCatalog(process.env),
         onWarning: (message) => notifier.warn(message),
         ...(deps.now === undefined ? {} : { now: deps.now }),
@@ -695,6 +683,8 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
       })();
       return async () => {
         stopped = true;
+        // Kill any background discovery child while the reap guard is up.
+        discoveryAbort.abort();
         // Each step is isolated: one rejecting dispose() must not skip the
         // session teardown or the reap-guard detach that follow it.
         const step = async (run: () => unknown): Promise<void> => {

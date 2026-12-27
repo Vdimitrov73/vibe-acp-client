@@ -4,7 +4,7 @@ OpenCode v2 provider plugin that registers every model the official Mistral
 Vibe harness (`vibe-acp`) advertises as a native OpenCode model
 (`vibe-agent/<alias>`, thinking levels as `#variants`), backed by ACP v1
 over stdio through the shared `vibe-acp-client` facade. Full behavior,
-discovery, limits, and internals: [`docs/vibe-provider.md`](../docs/vibe-provider.md).
+discovery, limits, and internals: [`docs/vibe-provider.md`](https://github.com/Vdimitrov73/vibe-acp-client/blob/main/docs/vibe-provider.md).
 
 ## Requirements
 
@@ -76,7 +76,7 @@ not automatically available to OpenCode running in WSL (or vice versa). Install
 and authenticate Vibe in the environment that runs OpenCode.
 
 Full prerequisites, platform notes, npm troubleshooting and uninstall steps:
-[`../README.md`](../README.md) and [`../docs/troubleshooting.md`](../docs/troubleshooting.md).
+[`README.md`](https://github.com/Vdimitrov73/vibe-acp-client/blob/main/README.md) and [`docs/troubleshooting.md`](https://github.com/Vdimitrov73/vibe-acp-client/blob/main/docs/troubleshooting.md).
 
 ## Install (npm, recommended)
 
@@ -124,9 +124,9 @@ in the model picker. If the harness
 is missing or too old, the plugin publishes a placeholder model that streams
 the install/upgrade command instead of failing to load. Each OpenCode runtime
 must still be able to locate and execute its own `vibe-acp`; if discovery
-misses it, set `"binary"` in the plugin options to that environment's absolute
-`vibe-acp` path. No command in this repository writes your OpenCode
-configuration.
+misses it, set `"binary"` in `vibe-agent.json` (global OpenCode config
+directory) to that environment's absolute `vibe-acp` path. No command in this
+repository writes your OpenCode configuration.
 
 ## Developer / Source Installation
 
@@ -190,7 +190,7 @@ npm run build
 > `vibe-acp-client` dependency from its own environment. If an older checkout
 > still contains a `node_modules` link or a stale local copy, re-run setup or
 > `npm ci` so the installed dependency is a real package directory. Details:
-> [`docs/troubleshooting.md`](../docs/troubleshooting.md), "Windows notes".
+> [`docs/troubleshooting.md`](https://github.com/Vdimitrov73/vibe-acp-client/blob/main/docs/troubleshooting.md), "Windows notes".
 
 ### Configure OpenCode for a source installation
 
@@ -256,8 +256,8 @@ Merged into a config that already has settings and plugins:
 
 Replace the placeholder path with the actual absolute checkout path. Each
 OpenCode runtime must be able to locate and execute its own `vibe-acp`; if
-discovery misses it, set `"binary"` in the plugin options to that
-environment's absolute `vibe-acp` path. Restart OpenCode. `vibe-agent/<alias>`
+discovery misses it, set `"binary"` in `vibe-agent.json` to that environment's
+absolute `vibe-acp` path. Restart OpenCode. `vibe-agent/<alias>`
 models appear in the model picker. If the harness is missing or too old, the
 plugin publishes a placeholder model that streams the install/upgrade command
 instead of failing to load. No command in this repository writes your OpenCode
@@ -265,18 +265,27 @@ configuration.
 
 ## Options (summary)
 
-Plugin options: `binary`, `args`, `bridgeBinary`, `prestart`,
-`idleTimeout`, `minVersion`, `idleTimeoutMinutes`,
-`concurrency`, `startupTimeoutMs` (spawn plus ACP `initialize` handshake budget,
-default 45 s), `promptIdleTimeoutMs` (silence window for a streaming prompt,
-default 300 s), `elicitationUnseenGraceMs` (unanswered-question grace,
-default 120 s). The file-only settings in `vibe-agent.json` (global OpenCode
-config directory) win over plugin options for shared keys and include the
-security-sensitive ones - `containment`, `allowPayg`, `thinking`,
-`thinkingByModel`, and `hostTools` - which are refused when passed as plugin
-options. **`hostTools` is disabled by default**; enable individual host tools
-for Vibe by listing them in `vibe-agent.json`. See
-[`docs/vibe-provider.md`](../docs/vibe-provider.md) for the full table.
+Plugin options: `prestart`, `idleTimeout`, `minVersion`,
+`idleTimeoutMinutes`, `concurrency`, `startupTimeoutMs` (spawn plus ACP
+`initialize` handshake budget, default 45 s), `promptIdleTimeoutMs` (silence
+window for a streaming prompt, default 300 s), `elicitationUnseenGraceMs`
+(unanswered-question grace, default 120 s) and `elicitationTransport`. The same
+keys can be set in `vibe-agent.json` (global OpenCode config directory), which
+wins over plugin options.
+
+These keys are file-only: `binary`, `args`, `bridgeBinary`, `containment`,
+`allowPayg`, `thinking`, `thinkingByModel` and `hostTools`. Set them in the
+user-global `vibe-agent.json`; passed as plugin options they are refused with a
+warning, so a cloned project cannot choose what gets executed or relax
+security. For example:
+
+```json
+{ "binary": "/home/you/.local/bin/vibe-acp" }
+```
+
+**`hostTools` is disabled by default**; enable individual host tools for Vibe by
+listing them in `vibe-agent.json`. See
+[`docs/vibe-provider.md`](https://github.com/Vdimitrov73/vibe-acp-client/blob/main/docs/vibe-provider.md) for the full table.
 
 Thinking levels are resolved against the live session's advertised options
 (upward-first clamping with visible warnings), and a rejected write for the
@@ -308,8 +317,8 @@ To rebuild the cache immediately, remove it with
 `VIBE_REFRESH_CATALOG=1` to force the next activation to bypass the cache and
 await a fresh synchronous discovery. For an unpinned npm plugin install, clearing a stale cached plugin
 copy when upgrading is described under "Upgrading opencode-vibe-provider" in
-[`../README.md`](../README.md) and
-[`../docs/troubleshooting.md`](../docs/troubleshooting.md).
+[`README.md`](https://github.com/Vdimitrov73/vibe-acp-client/blob/main/README.md) and
+[`docs/troubleshooting.md`](https://github.com/Vdimitrov73/vibe-acp-client/blob/main/docs/troubleshooting.md).
 
 ## Turn diagnostics
 
@@ -335,7 +344,7 @@ outcome. The `./trace` package export exposes the same summarizer.
 ## Security in one paragraph
 
 Vibe's own builtin tools run inside the `vibe-acp` process and are **not
-sandboxed** by this plugin (finding F2, [`SECURITY.md`](../SECURITY.md));
+sandboxed** by this plugin (finding F2, [`SECURITY.md`](https://github.com/Vdimitrov73/vibe-acp-client/blob/main/SECURITY.md));
 approvals surface through OpenCode's permission prompt and are capped at
 one-time grants. No agent loop, no direct Mistral API, no credential access,
 no network server (sole exception: the off-by-default host-tools bridge's

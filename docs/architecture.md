@@ -234,8 +234,8 @@ Same discovery and handshake steps, then print the negotiated protocol version,
 agent info, agent capabilities, advertised client capabilities, supported
 features and auth methods, then run the shutdown ladder
 (`src/cli/check.ts:78-205`). `--check` never calls `session/new`, never sends
-`session/prompt`, never authenticates, and is bounded by a 45 s timeout
-(`DEFAULT_CHECK_TIMEOUT_MS`). Integration tests assert the zero-prompt property
+`session/prompt`, never authenticates, and is bounded by the configured
+`startupTimeoutMs` (default 45 s). Integration tests assert the zero-prompt property
 from the fake agent's request log.
 
 ### 4.3 Prompt turn
@@ -747,8 +747,8 @@ options and extra positionals are usage errors (exit 2). Executable
 precedence: flag > `VIBE_ACP_CLIENT_VIBE_ACP` > config > discovery. `main`
 returns 0 (ok), 1 (runtime/diagnostic failure), 2 (usage/config).
 `--refresh-catalog` removes the provider's `vibe-agent-catalog.json` and exits
-0; invoking without `--check` or `--refresh-catalog` is a usage error; the
-former interactive mode was removed. The `bin/` launcher uses 3 when `dist/`
+0; invoking without `--check` or `--refresh-catalog` is a usage error, and so is
+passing both; the former interactive mode was removed. The `bin/` launcher uses 3 when `dist/`
 is missing.
 
 ## 8. View-model contract (state <-> consumers)
@@ -896,7 +896,7 @@ Sources of these caps: `src/state/segments.ts:16-18`,
   (250 ms default; 150 ms in the facade). Idempotent and memoized per child.
 - posix: `detached: true` and `process.kill(-pid, sig)` kill the whole group;
   Windows: `taskkill /pid <pid> /T /F` via an arg array.
-- Startup timeout (default 45 s from config and in `--check`) covers
+- Startup timeout (`startupTimeoutMs`, default 45 s, `--check` included) covers
   spawn-to-initialize; expiry is a typed failure that still runs the ladder.
 - `SIGINT`/`SIGTERM`/`SIGHUP` and normal process exit route through the same
   shutdown (`installExitGuards`). Live children are force-killed by

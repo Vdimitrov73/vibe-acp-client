@@ -1,12 +1,17 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PendingPermission } from "vibe-acp-client/vibe";
 import type { LanguageModelV3Prompt, LanguageModelV3StreamPart } from "@ai-sdk/provider";
 import { AttachmentStore, hashBytes } from "../../src/attachments.js";
 import type { BridgeResult } from "../../src/bridge.js";
 import { CWD_HEADER, VibeLanguageModel } from "../../src/language-model.js";
-import { SessionRegistry, type SessionRunInput } from "../../src/sessions.js";
+import {
+  SessionRegistry,
+  type SessionRegistryDeps,
+  type SessionRunInput,
+} from "../../src/sessions.js";
 import { createSemaphore } from "../../src/semaphore.js";
 import { MemorySessionStore, type SessionStore } from "../../src/store.js";
 import { makeStubCreateAgent } from "../helpers/stub-agent.js";
@@ -71,6 +76,7 @@ function continuationPromptWithSteer(
 function makeRegistry(
   stub: ReturnType<typeof makeStubCreateAgent>,
   replies: Array<{ sessionID: string; rpcId: string; result: BridgeResult }>,
+  extra: Partial<SessionRegistryDeps> = {},
 ) {
   const registry = new SessionRegistry({
     createAgent: stub.createAgent,
@@ -81,6 +87,7 @@ function makeRegistry(
       servers: () => [],
       reply: (sessionID, rpcId, result) => replies.push({ sessionID, rpcId, result }),
     },
+    ...extra,
   });
   registries.push(registry);
   return registry;
@@ -513,5 +520,67 @@ describe("continueParked follow-ups (C3)", () => {
       [hashBytes(first)],
       [hashBytes(steer)],
     ]);
+  });
+});
+
+describe("permission asks around a parked call", () => {
+  const ask = {
+    id: "perm-1",
+    sessionId: "sess-stub",
+    dangerous: false,
+    options: [],
+    toolCall: {
+      toolCallId: "t1",
+      name: "bash",
+      title: "ls",
+      kind: "execute",
+      rawInput: { command: "ls" },
+    },
+  } as unknown as PendingPermission;
+
+  async function parkedWithPermission(sessionID: string) {
+    const replies: Array<{ sessionID: string; rpcId: string; result: BridgeResult }> = [];
+    const assert = vi.fn(async () => undefined);
+    const stub = makeStubCreateAgent({ chunks: ["after"], holdRunTask: true });
+    const registry = makeRegistry(stub, replies, { permission: { permission: { assert } } });
+    const parkId = await parkFirst(stub, registry, sessionID);
+    const handler = stub.calls.options[0]?.permissionHandler;
+    if (handler === undefined) throw new Error("no permission handler");
+    return { replies, assert, stub, registry, parkId, handler };
+  }
+
+  it("reach the user while parked and in the resumed turn", async () => {
+    const { replies, assert, stub, registry, parkId, handler } =
+      await parkedWithPermission("ses-park-perm");
+    await expect(handler(ask)).resolves.toEqual({ kind: "allow_once" });
+
+    const continuation = registry.run(
+      runInput("ses-park-perm", continuationPrompt(parkId), { agentName: "build" }),
+    );
+    await viWaitFor(() => expect(replies).toHaveLength(1));
+    await expect(handler(ask)).resolves.toEqual({ kind: "allow_once" });
+    // Bound to the continuation request, not the one that parked.
+    expect(assert).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionID: "ses-park-perm",
+        agent: "build",
+        action: "shell",
+        resources: ["ls"],
+      }),
+    );
+    stub.calls.releaseRunTask?.();
+    await continuation;
+
+    // The turn settled: a late ask has no owner.
+    await expect(handler(ask)).resolves.toEqual({ kind: "deny" });
+  });
+
+  it("are denied once the park is abandoned", async () => {
+    const { assert, registry, parkId, handler } = await parkedWithPermission("ses-park-gone");
+
+    expect(registry.rejectParkByToolCallId(parkId, "refused")).toBe(true);
+
+    await expect(handler(ask)).resolves.toEqual({ kind: "deny" });
+    expect(assert).not.toHaveBeenCalled();
   });
 });

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
 import { AttachmentStore, hashBytes } from "../../src/attachments.js";
 import { fingerprintOf } from "../../src/prompt.js";
@@ -538,5 +538,104 @@ describe("image forwarding (R13)", () => {
     );
     expect(stub.calls.prompts).toEqual([]);
     await registry.disposeAll();
+  });
+});
+
+describe("shutdown during an active turn", () => {
+  const sessionID = "ses-mid";
+  const request = () => input(sessionID, textPrompt("deploy it"));
+  const storedRow = async (store: SessionStore) =>
+    (await store.load()).find((row) => row.sessionID === sessionID);
+
+  /** Disposes the registry while its first prompt is running. */
+  async function interruptedStore(): Promise<SessionStore> {
+    const store = new FileSessionStore(join(tempDir(), "sessions.json"));
+    const stub = makeStubCreateAgent({ chunks: ["ok"], holdRunTask: true });
+    const registry = registryOn(store, {}, stub);
+    const turn = registry.run(request());
+    await vi.waitFor(() => expect(stub.calls.prompts).toHaveLength(1));
+    await registry.disposeAll();
+    await turn.catch(() => undefined);
+    return store;
+  }
+
+  it("keeps the inflight marker on disk and refuses an unproven restart", async () => {
+    const store = await interruptedStore();
+    expect((await storedRow(store))?.inflight).toMatchObject({
+      lastText: "deploy it",
+      messagesBefore: 0,
+    });
+
+    const restarted = makeStubCreateAgent({ replayUserTexts: [] });
+    const next = registryOn(store, {}, restarted);
+    await expect(next.run(request())).rejects.toThrow(/could not be proven/);
+    expect(restarted.calls.prompts).toEqual([]);
+    await next.disposeAll();
+  });
+
+  it("does not resend a turn the replay proves was delivered", async () => {
+    const store = await interruptedStore();
+
+    const restarted = makeStubCreateAgent({ replayUserTexts: ["User: deploy it"] });
+    const next = registryOn(store, {}, restarted);
+    await next.run(request());
+    expect(restarted.calls.prompts).toEqual([]);
+    await next.disposeAll();
+  });
+
+  it("keeps the marker when the turn fails before the shutdown snapshot", async () => {
+    const store = new FileSessionStore(join(tempDir(), "sessions.json"));
+    const stub = makeStubCreateAgent({ holdRunTask: true });
+    const registry = registryOn(store, {}, stub);
+    const turn = registry.run(request());
+    await vi.waitFor(() => expect(stub.calls.prompts).toHaveLength(1));
+
+    // Hold disposeAll ahead of its snapshot while the turn fails.
+    let snapshot!: () => void;
+    (registry as unknown as { spareWarmPromise: Promise<void> }).spareWarmPromise =
+      new Promise<void>((resolveHold) => {
+        snapshot = resolveHold;
+      });
+    const shutdown = registry.disposeAll();
+    stub.calls.rejectRunTask?.(new Error("connection lost"));
+    await expect(turn).rejects.toThrow(/connection lost/);
+    snapshot();
+    await shutdown;
+
+    expect((await storedRow(store))?.inflight).toBeDefined();
+  });
+
+  it("dispatches nothing once shutdown has begun", async () => {
+    const store = new FileSessionStore(join(tempDir(), "sessions.json"));
+    const stub = makeStubCreateAgent();
+    let open!: () => void;
+    const gate = new Promise<void>((resolveGate) => {
+      open = resolveGate;
+    });
+    let reading = false;
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      store,
+      readIdentity: async () => {
+        reading = true;
+        await gate;
+        return { id: "acct" };
+      },
+      readAccount: async () => ({
+        status: "ready",
+        plan: { kind: "chat", title: "Pro" },
+        budget: { usagePercentage: 10, resetAt: "2099-01-01T00:00:00.000Z", paygEnabled: false },
+      }),
+    });
+    const turn = registry.run(request());
+    await vi.waitFor(() => expect(reading).toBe(true));
+    await registry.disposeAll();
+    open();
+
+    await expect(turn).rejects.toThrow(/disposed; nothing was sent/);
+    expect(stub.calls.prompts).toEqual([]);
+    expect((await storedRow(store))?.inflight).toBeUndefined();
   });
 });
