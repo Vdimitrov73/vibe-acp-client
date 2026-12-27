@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
+import {
+  ConfigOptionRejectedError,
+  type ConfigOption,
+  type SessionUpdateEvent,
+  type VibeCoreOptions,
+} from "vibe-acp-client/vibe";
 import { fingerprintOf } from "../../src/prompt.js";
 import {
   SessionRegistry,
@@ -994,5 +1000,655 @@ describe("SessionRegistry per-session map cleanup", () => {
     });
     expect(sessionMaps(registry).entries.size).toBe(0);
     expect(sessionMaps(registry).contexts.size).toBe(0);
+  });
+
+  it("ignores strict matching config_option_update echoes and keeps pins and allowance checks intact", async () => {
+    let identityReads = 0;
+    let accountReads = 0;
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      thinkingByModel: { "fake-model-a": ["low", "high"] },
+      eventsOnRun: [
+        {
+          sessionUpdate: "config_option_update",
+          configOptions: [
+            { id: "model", name: "Model", type: "select", currentValue: "fake-model-a" },
+            {
+              id: "thinking",
+              name: "Thinking",
+              type: "select",
+              category: "thought_level",
+              currentValue: "high",
+            },
+          ],
+        },
+      ],
+    });
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      readIdentity: async () => {
+        identityReads += 1;
+        return { id: "acct" };
+      },
+      readAccount: async () => {
+        accountReads += 1;
+        return {
+          status: "ready",
+          plan: { kind: "chat", title: "Pro" },
+          budget: { usagePercentage: 10, resetAt: "2099-01-01T00:00:00.000Z", paygEnabled: false },
+        };
+      },
+    });
+    registries.push(registry);
+
+    await registry.run(runInput("ses-echo-match", ["one"], { thinking: "high" }));
+    await registry.run(runInput("ses-echo-match", ["one", "two"], { thinking: "high" }));
+
+    expect(stub.calls.setModel).toEqual(["fake-model-a"]);
+    expect(stub.calls.setConfigOption).toEqual([{ configId: "thinking", value: "high" }]);
+    // Turn 1: pre-turn gate (1) + post-turn followAccount (1). Turn 2: gate skipped (0) + followAccount (1).
+    expect(identityReads).toBe(3);
+    expect(accountReads).toBe(3);
+  });
+
+  it.each([
+    [
+      "differing model",
+      [
+        { id: "model", name: "Model", type: "select", currentValue: "fake-model-b" },
+        {
+          id: "thinking",
+          name: "Thinking",
+          type: "select",
+          category: "thought_level",
+          currentValue: "high",
+        },
+      ],
+    ],
+    [
+      "differing thinking level",
+      [
+        { id: "model", name: "Model", type: "select", currentValue: "fake-model-a" },
+        {
+          id: "thinking",
+          name: "Thinking",
+          type: "select",
+          category: "thought_level",
+          currentValue: "low",
+        },
+      ],
+    ],
+    [
+      "non-default agent drift",
+      [
+        { id: "model", name: "Model", type: "select", currentValue: "fake-model-a" },
+        {
+          id: "thinking",
+          name: "Thinking",
+          type: "select",
+          category: "thought_level",
+          currentValue: "high",
+        },
+        { id: "agent", name: "Agent", type: "select", currentValue: "gem-orchestrator" },
+      ],
+    ],
+    [
+      "unexpected mode/profile option drift",
+      [
+        { id: "model", name: "Model", type: "select", currentValue: "fake-model-a" },
+        {
+          id: "thinking",
+          name: "Thinking",
+          type: "select",
+          category: "thought_level",
+          currentValue: "high",
+        },
+        { id: "mode", name: "Mode", type: "select", currentValue: "plan" },
+      ],
+    ],
+    [
+      "missing thinking option while thinking is active",
+      [{ id: "model", name: "Model", type: "select", currentValue: "fake-model-a" }],
+    ],
+    ["empty configOptions", []],
+    ["missing configOptions", undefined],
+    [
+      "duplicate model option ids (same value)",
+      [
+        { id: "model", name: "Model", type: "select", currentValue: "fake-model-a" },
+        { id: "model", name: "Model", type: "select", currentValue: "fake-model-a" },
+        {
+          id: "thinking",
+          name: "Thinking",
+          type: "select",
+          category: "thought_level",
+          currentValue: "high",
+        },
+      ],
+    ],
+    [
+      "duplicate model option ids (differing value)",
+      [
+        { id: "model", name: "Model", type: "select", currentValue: "fake-model-a" },
+        { id: "model", name: "Model", type: "select", currentValue: "fake-model-b" },
+        {
+          id: "thinking",
+          name: "Thinking",
+          type: "select",
+          category: "thought_level",
+          currentValue: "high",
+        },
+      ],
+    ],
+    [
+      "duplicate thinking options by id and category",
+      [
+        { id: "model", name: "Model", type: "select", currentValue: "fake-model-a" },
+        {
+          id: "thinking",
+          name: "Thinking",
+          type: "select",
+          category: "thought_level",
+          currentValue: "high",
+        },
+        {
+          id: "effort",
+          name: "Effort",
+          type: "select",
+          category: "thought_level",
+          currentValue: "high",
+        },
+      ],
+    ],
+    [
+      "conflicting option id and category (model + thought_level)",
+      [
+        {
+          id: "model",
+          name: "Model",
+          type: "select",
+          category: "thought_level",
+          currentValue: "fake-model-a",
+        },
+      ],
+    ],
+    [
+      "conflicting option id and category (model + mode)",
+      [
+        {
+          id: "model",
+          name: "Model",
+          type: "select",
+          category: "mode",
+          currentValue: "fake-model-a",
+        },
+        {
+          id: "thinking",
+          name: "Thinking",
+          type: "select",
+          category: "thought_level",
+          currentValue: "high",
+        },
+      ],
+    ],
+    [
+      "duplicate agent options by id and category",
+      [
+        { id: "model", name: "Model", type: "select", currentValue: "fake-model-a" },
+        {
+          id: "thinking",
+          name: "Thinking",
+          type: "select",
+          category: "thought_level",
+          currentValue: "high",
+        },
+        { id: "agent", name: "Agent", type: "select", currentValue: "default" },
+        {
+          id: "profile_agent",
+          name: "Profile Agent",
+          type: "select",
+          category: "agent",
+          currentValue: "default",
+        },
+      ],
+    ],
+  ])(
+    "invalidates model, thinking, and allowance check on config_option_update with %s",
+    async (_label, configOptions) => {
+      let identityReads = 0;
+      let accountReads = 0;
+      const update: Record<string, unknown> =
+        configOptions === undefined
+          ? { sessionUpdate: "config_option_update" }
+          : { sessionUpdate: "config_option_update", configOptions };
+      const stub = makeStubCreateAgent({
+        chunks: ["ok"],
+        thinkingByModel: { "fake-model-a": ["low", "high"] },
+        eventsOnRun: [update],
+      });
+      const registry = new SessionRegistry({
+        createAgent: stub.createAgent,
+        idleTimeoutMs: 0,
+        prestart: false,
+        readIdentity: async () => {
+          identityReads += 1;
+          return { id: "acct" };
+        },
+        readAccount: async () => {
+          accountReads += 1;
+          return {
+            status: "ready",
+            plan: { kind: "chat", title: "Pro" },
+            budget: { usagePercentage: 10, resetAt: "2099-01-01T00:00:00.000Z", paygEnabled: false },
+          };
+        },
+      });
+      registries.push(registry);
+
+      await registry.run(runInput("ses-echo-invalidate", ["one"], { thinking: "high" }));
+      await registry.run(runInput("ses-echo-invalidate", ["one", "two"], { thinking: "high" }));
+
+      expect(stub.calls.setModel).toEqual(["fake-model-a", "fake-model-a"]);
+      expect(stub.calls.setConfigOption).toEqual([
+        { configId: "thinking", value: "high" },
+        { configId: "thinking", value: "high" },
+      ]);
+      // Turn 1: pre-turn gate (1) + post-turn followAccount (1); Turn 2: gate (1) + followAccount (1).
+      expect(identityReads).toBe(4);
+      expect(accountReads).toBe(4);
+    },
+  );
+});
+
+describe("SessionRegistry config_option_update synchronization and drift invariants", () => {
+  interface ThinkingRelease {
+    readonly confirmedValue?: string;
+    readonly reject?: Error;
+  }
+
+  function makeControllableRegistry(config: {
+    readonly models?: readonly string[];
+    readonly thinkingByModel?: Readonly<Record<string, readonly string[]>>;
+    readonly initialExtraOptions?: readonly ConfigOption[];
+    readonly holdThinkingCalls?: ReadonlySet<number>;
+  } = {}) {
+    const models = config.models ?? ["fake-model-a", "fake-model-b"];
+    const thinkingByModel = config.thinkingByModel ?? {
+      "fake-model-a": ["low", "high"],
+      "fake-model-b": ["low", "high"],
+    };
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      models,
+      thinkingByModel,
+    });
+    const timeline: string[] = [];
+    let onEvent: ((event: SessionUpdateEvent) => void) | undefined;
+    let currentSessionId = "sess-stub-1";
+    let thinkingCallCount = 0;
+    let holdWaiter: (() => void) | null = null;
+    let pendingThinkingRelease: ((decision?: ThinkingRelease) => void) | null = null;
+    let extraOptions = [...(config.initialExtraOptions ?? [])];
+
+    const createAgent = async (options: VibeCoreOptions) => {
+      onEvent = options.onEvent;
+      const base = await stub.createAgent(options);
+      const wrapSession = base.session;
+      const originalActiveGetter = Object.getOwnPropertyDescriptor(
+        wrapSession,
+        "active",
+      )?.get;
+      const sessionProxy = new Proxy(wrapSession, {
+        get(target, prop, receiver) {
+          if (prop === "active") {
+            const handle = originalActiveGetter ? originalActiveGetter.call(target) : target.active;
+            if (handle === null || extraOptions.length === 0) return handle;
+            return {
+              ...handle,
+              configOptions: [...(handle.configOptions ?? []), ...extraOptions],
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return {
+        ...base,
+        session: sessionProxy,
+        createSession: async (opts?: Parameters<typeof base.createSession>[0]) => {
+          const handle = await base.createSession(opts);
+          currentSessionId = handle.sessionId;
+          if (extraOptions.length === 0) return handle;
+          return {
+            ...handle,
+            configOptions: [...(handle.configOptions ?? []), ...extraOptions],
+          };
+        },
+        setModel: async (model: string) => {
+          timeline.push(`setModel:${model}`);
+          return base.setModel(model);
+        },
+        setConfigOption: async (configId: string, value: string) => {
+          timeline.push(`setConfigOption:${configId}=${value}`);
+          if (configId === "thinking") {
+            thinkingCallCount += 1;
+            const callNumber = thinkingCallCount;
+            if (config.holdThinkingCalls?.has(callNumber) === true) {
+              const decision = await new Promise<ThinkingRelease | undefined>((resolveHold) => {
+                pendingThinkingRelease = resolveHold;
+                const wake = holdWaiter;
+                holdWaiter = null;
+                wake?.();
+              });
+              pendingThinkingRelease = null;
+              if (decision?.reject !== undefined) {
+                stub.calls.setConfigOption.push({ configId, value });
+                throw decision.reject;
+              }
+              const confirmed = await base.setConfigOption(configId, value);
+              if (decision?.confirmedValue !== undefined) {
+                return { ...confirmed, value: decision.confirmedValue };
+              }
+              return confirmed;
+            }
+          }
+          return base.setConfigOption(configId, value);
+        },
+        runTask: async (
+          prompt: Parameters<typeof base.runTask>[0],
+          opts?: Parameters<typeof base.runTask>[1],
+        ) => {
+          timeline.push("prompt");
+          return base.runTask(prompt, opts);
+        },
+      };
+    };
+
+    let identityReads = 0;
+    const registry = new SessionRegistry({
+      createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      readIdentity: async () => {
+        identityReads += 1;
+        timeline.push("allowanceRead");
+        return { id: "acct" };
+      },
+      readAccount: async () => ({
+        status: "ready",
+        plan: { kind: "chat", title: "Pro" },
+        budget: { usagePercentage: 10, resetAt: "2099-01-01T00:00:00.000Z", paygEnabled: false },
+      }),
+    });
+    registries.push(registry);
+
+    const waitThinkingHeld = (): Promise<void> =>
+      pendingThinkingRelease !== null
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            holdWaiter = resolve;
+          });
+
+    const releaseThinking = (decision?: ThinkingRelease): void => {
+      if (pendingThinkingRelease === null) {
+        throw new Error("no thinking write is currently held");
+      }
+      pendingThinkingRelease(decision);
+    };
+
+    const emitConfigUpdate = (configOptions: readonly Record<string, unknown>[]): void => {
+      if (onEvent === undefined) throw new Error("onEvent not registered");
+      onEvent({
+        sessionId: currentSessionId,
+        update: {
+          sessionUpdate: "config_option_update",
+          configOptions,
+        } as never,
+        raw: {} as never,
+      });
+    };
+
+    return {
+      registry,
+      stub,
+      timeline,
+      get identityReads() {
+        return identityReads;
+      },
+      setExtraOptions(next: readonly ConfigOption[]) {
+        extraOptions = [...next];
+      },
+      waitThinkingHeld,
+      releaseThinking,
+      emitConfigUpdate,
+    };
+  }
+
+  const modelOpt = (value: string) => ({
+    id: "model",
+    name: "Model",
+    type: "select",
+    currentValue: value,
+  });
+  const thinkingOpt = (value: string) => ({
+    id: "thinking",
+    name: "Thinking",
+    type: "select",
+    category: "thought_level",
+    currentValue: value,
+  });
+  const modeOpt = (value: string) => ({
+    id: "mode",
+    name: "Mode",
+    type: "select",
+    category: "mode",
+    currentValue: value,
+  });
+
+  it("preserves state when a matching echo arrives BEFORE the thinking RPC response confirms the same value", async () => {
+    const h = makeControllableRegistry({ holdThinkingCalls: new Set([1]) });
+    const turn1 = h.registry.run(runInput("ses-before", ["one"], { thinking: "high" }));
+    await h.waitThinkingHeld();
+    h.emitConfigUpdate([modelOpt("fake-model-a"), thinkingOpt("high")]);
+    h.releaseThinking({ confirmedValue: "high" });
+    await turn1;
+
+    await h.registry.run(runInput("ses-before", ["one", "two"], { thinking: "high" }));
+
+    expect(h.stub.calls.setModel).toEqual(["fake-model-a"]);
+    expect(h.stub.calls.setConfigOption).toEqual([{ configId: "thinking", value: "high" }]);
+    // Turn 1: pre-turn gate + followAccount (2). Turn 2: gate skipped + followAccount (1).
+    expect(h.identityReads).toBe(3);
+  });
+
+  it("preserves state when a matching echo arrives AFTER the thinking RPC response", async () => {
+    const h = makeControllableRegistry({
+      initialExtraOptions: [
+        {
+          id: "mode",
+          name: "Mode",
+          type: "select",
+          category: "mode",
+          value: "default",
+        },
+      ],
+    });
+    await h.registry.run(runInput("ses-after", ["one"], { thinking: "high" }));
+    h.emitConfigUpdate([modelOpt("fake-model-a"), thinkingOpt("high"), modeOpt("default")]);
+    await h.registry.run(runInput("ses-after", ["one", "two"], { thinking: "high" }));
+
+    expect(h.stub.calls.setModel).toEqual(["fake-model-a"]);
+    expect(h.stub.calls.setConfigOption).toEqual([{ configId: "thinking", value: "high" }]);
+    expect(h.identityReads).toBe(3);
+  });
+
+  it("invalidates and re-checks allowance before Turn 2 when a conflicting thinking notification arrives during a pending write", async () => {
+    const h = makeControllableRegistry({ holdThinkingCalls: new Set([1]) });
+    const turn1 = h.registry.run(runInput("ses-conflict", ["one"], { thinking: "high" }));
+    await h.waitThinkingHeld();
+    // Conflicting thinking level arrives while setConfigOption("thinking", "high") is in flight.
+    h.emitConfigUpdate([modelOpt("fake-model-a"), thinkingOpt("low")]);
+    // Even if the RPC subsequently resolves claiming "high", the conflicting update must not be overwritten.
+    h.releaseThinking({ confirmedValue: "high" });
+    await turn1;
+
+    const turn2Start = h.timeline.length;
+    await h.registry.run(runInput("ses-conflict", ["one", "two"], { thinking: "high" }));
+    const turn2Timeline = h.timeline.slice(turn2Start);
+
+    expect(h.stub.calls.setModel).toEqual(["fake-model-a", "fake-model-a"]);
+    expect(h.stub.calls.setConfigOption).toEqual([
+      { configId: "thinking", value: "high" },
+      { configId: "thinking", value: "high" },
+    ]);
+    // Turn 2 must re-write model, re-write thinking, and re-read allowance BEFORE dispatching prompt.
+    expect(turn2Timeline.slice(0, 4)).toEqual([
+      "setModel:fake-model-a",
+      "setConfigOption:thinking=high",
+      "allowanceRead",
+      "prompt",
+    ]);
+  });
+
+  it("invalidates when a matching echo arrived during a pending thinking write but the RPC response returned a different value", async () => {
+    const h = makeControllableRegistry({ holdThinkingCalls: new Set([1]) });
+    const turn1 = h.registry.run(runInput("ses-stale-resp", ["one"], { thinking: "high" }));
+    await h.waitThinkingHeld();
+    h.emitConfigUpdate([modelOpt("fake-model-a"), thinkingOpt("high")]);
+    // F11-like stale/mismatched response: response reports "low" instead of confirming "high".
+    h.releaseThinking({ confirmedValue: "low" });
+    await turn1;
+
+    await h.registry.run(runInput("ses-stale-resp", ["one", "two"], { thinking: "high" }));
+
+    expect(h.stub.calls.setModel).toEqual(["fake-model-a", "fake-model-a"]);
+    expect(h.stub.calls.setConfigOption).toEqual([
+      { configId: "thinking", value: "high" },
+      { configId: "thinking", value: "high" },
+    ]);
+    expect(h.identityReads).toBe(4);
+  });
+
+  it.each([
+    ["matching echo before rejection", "before-match"] as const,
+    ["conflicting echo before rejection", "before-conflict"] as const,
+    ["echo after rejection", "after"] as const,
+  ])("invalidates on thinking write rejection with %s", async (_label, mode) => {
+    const h = makeControllableRegistry({ holdThinkingCalls: new Set([1]) });
+    const turn1 = h.registry.run(runInput("ses-reject", ["one"], { thinking: "high" }));
+    await h.waitThinkingHeld();
+    if (mode === "before-match") {
+      h.emitConfigUpdate([modelOpt("fake-model-a"), thinkingOpt("high")]);
+    } else if (mode === "before-conflict") {
+      h.emitConfigUpdate([modelOpt("fake-model-a"), thinkingOpt("low")]);
+    }
+    h.releaseThinking({ reject: new ConfigOptionRejectedError("thinking", "high") });
+    await turn1;
+    if (mode === "after") {
+      h.emitConfigUpdate([modelOpt("fake-model-a"), thinkingOpt("high")]);
+    }
+
+    const turn2Start = h.timeline.length;
+    await h.registry.run(runInput("ses-reject", ["one", "two"], { thinking: "high" }));
+    const turn2Timeline = h.timeline.slice(turn2Start);
+
+    expect(h.stub.calls.setModel).toEqual(["fake-model-a", "fake-model-a"]);
+    expect(h.stub.calls.setConfigOption).toEqual([
+      { configId: "thinking", value: "high" },
+      { configId: "thinking", value: "high" },
+    ]);
+    expect(turn2Timeline.slice(0, 4)).toEqual([
+      "setModel:fake-model-a",
+      "setConfigOption:thinking=high",
+      "allowanceRead",
+      "prompt",
+    ]);
+  });
+
+  it("invalidates when a turn aborts during a pending thinking write after an echo arrives", async () => {
+    const h = makeControllableRegistry({ holdThinkingCalls: new Set([1]) });
+    const controller = new AbortController();
+    const turn1 = h.registry.run(
+      runInput("ses-abort-echo", ["one"], { thinking: "high", signal: controller.signal }),
+    );
+    await h.waitThinkingHeld();
+    h.emitConfigUpdate([modelOpt("fake-model-a"), thinkingOpt("high")]);
+    controller.abort(new Error("user cancelled"));
+    h.releaseThinking({ confirmedValue: "high" });
+    await expect(turn1).rejects.toThrow(/user cancelled/);
+    expect(h.stub.calls.prompts).toHaveLength(0);
+
+    const turn2Start = h.timeline.length;
+    await h.registry.run(runInput("ses-abort-echo", ["one"], { thinking: "high" }));
+    const turn2Timeline = h.timeline.slice(turn2Start);
+
+    expect(turn2Timeline.slice(0, 4)).toEqual([
+      "setModel:fake-model-a",
+      "setConfigOption:thinking=high",
+      "allowanceRead",
+      "prompt",
+    ]);
+  });
+
+  it("invalidates when a stale model/thinking echo arrives after a newer configuration change", async () => {
+    const h = makeControllableRegistry();
+    await h.registry.run(
+      runInput("ses-stale-echo", ["one"], { modelId: "fake-model-a", thinking: "high" }),
+    );
+    await h.registry.run(
+      runInput("ses-stale-echo", ["one", "two"], { modelId: "fake-model-b", thinking: "low" }),
+    );
+    // Stale echo from Turn 1 arrives after Turn 2 switched to model B / low.
+    h.emitConfigUpdate([modelOpt("fake-model-a"), thinkingOpt("high")]);
+
+    const turn3Start = h.timeline.length;
+    await h.registry.run(
+      runInput("ses-stale-echo", ["one", "two", "three"], {
+        modelId: "fake-model-b",
+        thinking: "low",
+      }),
+    );
+    const turn3Timeline = h.timeline.slice(turn3Start);
+
+    expect(turn3Timeline.slice(0, 4)).toEqual([
+      "setModel:fake-model-b",
+      "setConfigOption:thinking=low",
+      "allowanceRead",
+      "prompt",
+    ]);
+  });
+
+  it("invalidates when a pre-existing mode option changes value while model and thinking stay unchanged", async () => {
+    const h = makeControllableRegistry({
+      initialExtraOptions: [
+        {
+          id: "mode",
+          name: "Mode",
+          type: "select",
+          category: "mode",
+          value: "default",
+        },
+      ],
+    });
+    await h.registry.run(runInput("ses-mode-drift", ["one"], { thinking: "high" }));
+    // Pre-existing mode option drifts from "default" -> "plan" while model & thinking match.
+    h.emitConfigUpdate([modelOpt("fake-model-a"), thinkingOpt("high"), modeOpt("plan")]);
+
+    const turn2Start = h.timeline.length;
+    await h.registry.run(runInput("ses-mode-drift", ["one", "two"], { thinking: "high" }));
+    const turn2Timeline = h.timeline.slice(turn2Start);
+
+    expect(h.stub.calls.setModel).toEqual(["fake-model-a", "fake-model-a"]);
+    expect(h.stub.calls.setConfigOption).toEqual([
+      { configId: "thinking", value: "high" },
+      { configId: "thinking", value: "high" },
+    ]);
+    expect(turn2Timeline.slice(0, 4)).toEqual([
+      "setModel:fake-model-a",
+      "setConfigOption:thinking=high",
+      "allowanceRead",
+      "prompt",
+    ]);
   });
 });

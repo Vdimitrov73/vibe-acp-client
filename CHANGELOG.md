@@ -4,6 +4,34 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.10] - 2026-12-27
+
+### Added
+
+- Opt-in monotonic performance instrumentation in `opencode-vibe-provider`
+  controlled by `VIBE_ACP_PERF_TRACE` (disabled by default; supports
+  in-memory ring mode via `1`/`true`/`memory` or sanitized JSONL output to an
+  absolute path) recording plugin setup, spare lifecycle, and per-turn timing
+  stages without logging prompts, tokens, paths, or account data.
+
+### Changed
+
+- `SessionRegistry.openEntry()` now coalesces with an in-flight matching-cwd
+  warming spare and atomically claims it (`adopted_prewarm`) instead of
+  cold-spawning a competing duplicate child, while preserving prompt caller
+  abort handling, single-winner concurrency, failure fallback, and immediate
+  bypass for mismatched working directories.
+
+### Fixed
+
+- `SessionRegistry.noteProfileSwitch()` now preserves confirmed `modelId`,
+  `thinking`, and `checkedModel` state when an incoming `config_option_update`
+  notification strictly matches the live session's already-confirmed selection
+  (or exact pending thinking target, verified against the RPC response) and
+  active config options, while retaining full invalidation on any model,
+  thinking, agent, or mode/profile drift, missing or ambiguous payload,
+  duplicate or conflicting option IDs/categories, or rejected/aborted write.
+
 ## [0.5.9] - 2026-12-26
 
 ### Security

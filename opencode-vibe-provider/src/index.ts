@@ -22,6 +22,7 @@
 
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
+import { performance } from "node:perf_hooks";
 import { isAbsolute } from "node:path";
 import { Plugin } from "@opencode/plugin";
 import {
@@ -73,7 +74,7 @@ import { fallbackTitle } from "./title.js";
 import { buildCatalog, PACKAGE_NAME, PROVIDER_ID, PROVIDER_PACKAGE } from "./publish.js";
 import { createSemaphore } from "./semaphore.js";
 import { resolveThinking } from "./thinking.js";
-import { createTurnTrace, tracePathFromEnv } from "./turn-trace.js";
+import { createTurnTrace, perfTraceConfigFromEnv, tracePathFromEnv } from "./turn-trace.js";
 
 const PLUGIN_ID = "opencode-vibe-provider";
 const AGENT_HEADER = "x-vibe-agent-agent";
@@ -117,6 +118,9 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
   return Plugin.define({
     id: PLUGIN_ID,
     async setup(ctx) {
+      const perfConfig = perfTraceConfigFromEnv(process.env);
+      const perfEnabled = perfConfig.perfEnabled;
+      const setupStart = perfEnabled ? performance.now() : 0;
       const liveManagers = new Set<AgentProcessManager>();
       const detachGuard = installReapOnlyGuard(createReapTarget(liveManagers));
       const notifier = new Notifier();
@@ -169,6 +173,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
       notifier.setSink((level, message) => emitRpc("notice", { level, message }));
       const turnTrace = createTurnTrace({
         path: tracePathFromEnv(process.env),
+        ...perfConfig,
         onWarning: (message) => notifier.warn(message),
         onRecord: (record) => emitRpc("turn", record),
       });
@@ -222,9 +227,11 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         }
         return formSurfaceOf(ctx);
       };
+      const formsStart = perfEnabled ? performance.now() : 0;
       const formHolder: { current?: FormSurface } = {
         current: await connectForms(),
       };
+      const formsMs = perfEnabled ? performance.now() - formsStart : 0;
       let reconnecting: Promise<void> | undefined;
       const ensureFormSurface = async (): Promise<FormSurface | undefined> => {
         const current = formHolder.current;
@@ -265,10 +272,13 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
       const bridgeRequested =
         Array.isArray(options.hostTools) && options.hostTools.length > 0;
       let bridge: HostBridge | undefined;
+      let bridgeMs = 0;
       if (bridgeRequested) {
+        const bridgeResolveStart = perfEnabled ? performance.now() : 0;
         const resolution = await resolveBridgeBinary({
           ...(options.bridgeBinary === undefined ? {} : { configBinary: options.bridgeBinary }),
         });
+        if (perfEnabled) bridgeMs += performance.now() - bridgeResolveStart;
         if (resolution.ok) {
           bridge = new HostBridge(
             {
@@ -353,12 +363,17 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
       const generation = randomUUID();
       registerGeneration(generation, sessions);
 
-      if (bridge !== undefined) await bridge.start();
+      if (bridge !== undefined) {
+        const bridgeStartAt = perfEnabled ? performance.now() : 0;
+        await bridge.start();
+        if (perfEnabled) bridgeMs += performance.now() - bridgeStartAt;
+      }
 
       const modelDeps: VibeModelDeps = {
         semaphore,
         permission: permissionSource,
         sessions,
+        trace: turnTrace,
         visionForModel: (modelId) => visionByModel.get(modelId),
         ...accountReaders(),
         allowPayg: options.allowPayg ?? false,
@@ -384,6 +399,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
 
       // Outlives setup() as a background refresh, so teardown can abort it.
       const discoveryAbort = new AbortController();
+      const discoveryStart = perfEnabled ? performance.now() : 0;
       const discovery = await discover({
         projectDir,
         ...(createAgent === undefined ? {} : { createAgent }),
@@ -400,6 +416,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         onWarning: (message) => notifier.warn(message),
         ...(deps.now === undefined ? {} : { now: deps.now }),
       });
+      const discoveryMs = perfEnabled ? performance.now() - discoveryStart : 0;
       if (discovery.kind === "ok") {
         for (const model of discovery.models) {
           if (model.context !== undefined) contextByModel.set(model.id, model.context);
@@ -448,6 +465,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
 
       if (discovery.kind === "ok") sessions.warmSpare(projectDir);
 
+      const publishStart = perfEnabled ? performance.now() : 0;
       const providerRegistration = await ctx.provider.transform((editor) => {
         const mistral = editor.get("mistral");
         const mistralModels = mistral?.models as
@@ -681,6 +699,18 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
           // Event stream unavailable: idle retirement still bounds sessions.
         }
       })();
+      if (perfEnabled) {
+        const now = performance.now();
+        turnTrace.recordPerf({
+          kind: "setup",
+          discoveryKind: discovery.kind,
+          formsMs,
+          bridgeMs,
+          discoveryMs,
+          catalogPublishMs: now - publishStart,
+          totalMs: now - setupStart,
+        });
+      }
       return async () => {
         stopped = true;
         // Kill any background discovery child while the reap guard is up.
