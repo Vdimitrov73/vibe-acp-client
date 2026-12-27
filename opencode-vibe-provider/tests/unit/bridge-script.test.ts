@@ -5,9 +5,10 @@
  * normal shutdown, and frame/buffer overflow on both input paths.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -62,11 +63,15 @@ afterEach(async () => {
 async function openPluginServer(): Promise<PluginServer> {
   const name = randomBytes(8).toString("hex");
   const endpoint = bridgeEndpoint(process.platform, tmpdir(), name);
-  if (endpoint.directory !== undefined) {
-    mkdirSync(endpoint.directory, { recursive: true, mode: 0o700 });
-    ownedDirs.push(endpoint.directory);
+  let socketPath: string;
+  if (endpoint.kind === "socket") {
+    const directory = mkdtempSync(endpoint.directoryPrefix);
+    ownedDirs.push(directory);
+    socketPath = join(directory, "s.sock");
+  } else {
+    socketPath = endpoint.path;
   }
-  ownedPaths.push(endpoint.path);
+  ownedPaths.push(socketPath);
   const sockets: Socket[] = [];
   const closed = new Set<Socket>();
   const peerLines: string[] = [];
@@ -95,13 +100,13 @@ async function openPluginServer(): Promise<PluginServer> {
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(endpoint.path, () => {
+    server.listen(socketPath, () => {
       server.removeAllListeners("error");
       resolve();
     });
   });
   const handle: PluginServer = {
-    path: endpoint.path,
+    path: socketPath,
     peer,
     peerLines,
     isClosed: (socket) => closed.has(socket),

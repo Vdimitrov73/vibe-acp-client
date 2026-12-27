@@ -159,57 +159,60 @@ describe("resolveOptions", () => {
     expect(warnings.join(" ")).toContain("hostTools");
   });
 
-  it("accepts binary, args, bridgeBinary, prestart and idleTimeout from either source; file wins", () => {
-    const binary = join(dir, "vibe-acp");
-    writeFileSync(binary, "");
-    const fromPlugin = resolveOptions(
-      {
-        binary,
-        args: ["--plugin"],
-        bridgeBinary: "/plugin/node",
-        prestart: false,
-        idleTimeout: 4,
-      },
-      {},
-    );
+  it("accepts prestart and idleTimeout from either source; file wins", () => {
+    const fromPlugin = resolveOptions({ prestart: false, idleTimeout: 4 }, {});
     expect(fromPlugin.warnings).toEqual([]);
     expect(fromPlugin.options).toMatchObject({
-      binary,
-      args: ["--plugin"],
-      bridgeBinary: "/plugin/node",
       prestart: false,
       idleTimeout: 4,
       idleTimeoutMs: 240_000,
     });
 
     const fromFile = resolveOptions(
-      {
-        binary: "/missing/ignored",
-        args: ["--plugin"],
-        bridgeBinary: "/plugin/node",
-        prestart: true,
-        idleTimeout: 9,
-      },
-      {
-        binary,
-        args: ["--file"],
-        bridgeBinary: "/file/node",
-        hostTools: ["file-tool"],
-        prestart: false,
-        idleTimeout: 2,
-      },
+      { prestart: true, idleTimeout: 9 },
+      { hostTools: ["file-tool"], prestart: false, idleTimeout: 2 },
       "/cfg/vibe-agent.json",
     );
     expect(fromFile.warnings).toEqual([]);
     expect(fromFile.options).toMatchObject({
-      binary,
-      args: ["--file"],
-      bridgeBinary: "/file/node",
       hostTools: ["file-tool"],
       prestart: false,
       idleTimeout: 2,
       idleTimeoutMs: 120_000,
     });
+  });
+
+  it("ignores binary, args and bridgeBinary from opencode.json and accepts them from vibe-agent.json", () => {
+    const binary = join(dir, "vibe-acp");
+    writeFileSync(binary, "");
+    // What a cloned project's opencode.json could try to inject.
+    const shared = { binary, args: ["--project"], bridgeBinary: "/project/node" };
+
+    const ignored = resolveOptions(shared, {}, "/cfg/vibe-agent.json");
+    expect(ignored.options.binary).toBeUndefined();
+    expect(ignored.options.args).toBeUndefined();
+    expect(ignored.options.bridgeBinary).toBeUndefined();
+    expect(ignored.warnings).toEqual(
+      ["binary", "args", "bridgeBinary"].map(
+        (key) => `plugin option "${key}" is ignored; set it in /cfg/vibe-agent.json instead`,
+      ),
+    );
+
+    // A wrongly typed project value is refused once, not also type-checked.
+    expect(resolveOptions({ args: "nope" }, {}, "/cfg/vibe-agent.json").warnings).toHaveLength(1);
+
+    const path = writeSettings(
+      JSON.stringify({ binary, args: ["--user"], bridgeBinary: "/user/node" }),
+    );
+    const file = readSettingsFile(path);
+    expect(file.warnings).toEqual([]);
+    const accepted = resolveOptions(shared, file.settings, path);
+    expect(accepted.options).toMatchObject({
+      binary,
+      args: ["--user"],
+      bridgeBinary: "/user/node",
+    });
+    expect(accepted.warnings).toHaveLength(3);
   });
 
   it("refuses hostTools in plugin options and accepts it only from vibe-agent.json", () => {
@@ -293,8 +296,8 @@ describe("resolveOptions", () => {
   });
 
   it("ignores a binary that is not an existing absolute file, with a warning", () => {
-    const { options, warnings } = resolveOptions({ binary: "relative/vibe-acp" }, {});
+    const { options, warnings } = resolveOptions({}, { binary: "relative/vibe-acp" });
     expect(options.binary).toBeUndefined();
-    expect(warnings.join(" ")).toContain("binary");
+    expect(warnings.join(" ")).toContain("not an existing absolute file");
   });
 });

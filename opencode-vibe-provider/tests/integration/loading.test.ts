@@ -1,7 +1,7 @@
 /**
  * Real-server loading proof: booting the installed OpenCode binary with this
- * package in a throwaway project config (binary = node, agent = fake-agent
- * with the `model` scenario) must publish provider `vibe-agent` with both
+ * package in a throwaway project config (vibe-agent.json: binary = node, agent
+ * = fake-agent with the `model` scenario) must publish `vibe-agent` with both
  * fake models. A probe plugin samples ctx.provider.list() into a JSONL log;
  * the location boot request triggers lazy plugin loading, like the former
  * package loading suites. No model prompt is ever sent.
@@ -45,6 +45,14 @@ describe("vibe provider loading on a real opencode serve", () => {
       workspaces.push(workspace);
       const probeLog = join(workspace.root, "probe-log.jsonl");
 
+      // Executable overrides are file-only: the workspace's global config dir.
+      writeFileSync(
+        join(workspace.config, "vibe-agent.json"),
+        JSON.stringify({
+          binary: process.execPath,
+          args: [FAKE_AGENT, "--scenario", "stream", "--scenario", "model"],
+        }),
+      );
       writeFileSync(
         join(workspace.project, "opencode.json"),
         JSON.stringify({
@@ -52,8 +60,6 @@ describe("vibe provider loading on a real opencode serve", () => {
             {
               package: PROVIDER_DIR,
               options: {
-                binary: process.execPath,
-                args: [FAKE_AGENT, "--scenario", "stream", "--scenario", "model"],
                 // The fake agent reports 0.0.0-test; production keeps the floor.
                 minVersion: null,
               },

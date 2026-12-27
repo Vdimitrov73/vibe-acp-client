@@ -3,7 +3,8 @@
  * PVLPM/opencode-vibe-agent `src/acp/bridge.ts` (MIT License; see NOTICE).
  *
  * One listener per plugin generation on a random local pipe (named pipe on
- * Windows, unix socket elsewhere). Vibe spawns `bridge.mjs` per session
+ * Windows; elsewhere a unix socket inside a per-instance 0700 temp directory,
+ * removed on stop). Vibe spawns `bridge.mjs` per session
  * from the `mcpServers` descriptor `servers()` builds: pipe path and
  * OpenCode session id in argv, per-session HMAC token in env only. A
  * connection presenting anything else is closed before binding. All
@@ -13,7 +14,7 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -34,24 +35,30 @@ export const BRIDGE_MAX_CONNECTIONS = 64;
 const PROBE_MS = 1000;
 const SWEEP_LIMIT = 200;
 const ENDPOINT_FILE = /^vibe-agent-bridge-[0-9a-f]{16}\.sock$/;
-const ENDPOINT_DIRECTORY = /^vibe-agent-[0-9a-f]{16}$/;
+// mkdtemp-named directories, plus the suffix-less shape left by 0.5.8 and older.
+const ENDPOINT_DIRECTORY = /^vibe-agent-[0-9a-f]{16}(?:-[A-Za-z0-9]{6})?$/;
+const SOCKET_NAME = "s.sock";
 
-export interface BridgeEndpoint {
-  readonly path: string;
-  readonly directory?: string;
-}
+export type BridgeEndpoint =
+  | { readonly kind: "pipe"; readonly path: string }
+  /** `mkdtempSync` prefix of the private directory that will hold the socket. */
+  | { readonly kind: "socket"; readonly directoryPrefix: string };
 
 export function bridgeEndpoint(
   platform: NodeJS.Platform,
   temp: string,
   name: string,
 ): BridgeEndpoint {
-  if (platform === "win32") return { path: `\\\\.\\pipe\\vibe-agent-bridge-${name}` };
+  if (platform === "win32") {
+    return { kind: "pipe", path: `\\\\.\\pipe\\vibe-agent-bridge-${name}` };
+  }
   const trimmed = temp.endsWith("/") ? temp.slice(0, -1) : temp;
-  const nested = `${trimmed}/vibe-agent-bridge-${name}.sock`;
-  if (Buffer.byteLength(nested) <= SOCKET_PATH_MAX) return { path: nested };
-  const directory = `/tmp/vibe-agent-${name}`;
-  return { path: `${directory}/s.sock`, directory };
+  const nested = `${trimmed}/vibe-agent-${name}-`;
+  // mkdtemp appends six characters; sun_path bounds the whole socket path.
+  if (Buffer.byteLength(`${nested}XXXXXX/${SOCKET_NAME}`) <= SOCKET_PATH_MAX) {
+    return { kind: "socket", directoryPrefix: nested };
+  }
+  return { kind: "socket", directoryPrefix: `/tmp/vibe-agent-${name}-` };
 }
 
 export interface BridgeTool {
@@ -86,6 +93,8 @@ export interface BridgeOptions {
   readonly script: string;
   readonly name?: string;
   readonly onDisabled?: (message: string) => void;
+  /** A connection was dropped over a bad frame or a handler error. */
+  readonly onFrameError?: (message: string) => void;
   readonly maxFrameBytes?: number;
   readonly maxBufferedBytes?: number;
   readonly handshakeTimeoutMs?: number;
@@ -139,7 +148,7 @@ export async function sweepStaleEndpoints(root: string, now: number = Date.now()
     if (uid !== undefined && stat.uid !== uid) continue;
     leftovers.push({
       path,
-      socket: directory ? join(path, "s.sock") : path,
+      socket: directory ? join(path, SOCKET_NAME) : path,
     });
   }
   const answers = await Promise.all(leftovers.map((entry) => alive(entry.socket)));
@@ -160,7 +169,8 @@ interface BoundSocket {
 }
 
 export class HostBridge {
-  readonly path: string;
+  private socketPath: string;
+  private directory: string | undefined;
   private readonly secret = randomBytes(32);
   private readonly endpoint: BridgeEndpoint;
   private server: Server | undefined;
@@ -178,11 +188,16 @@ export class HostBridge {
   ) {
     const name = options.name ?? randomBytes(8).toString("hex");
     this.endpoint = bridgeEndpoint(process.platform, tmpdir(), name);
-    this.path = this.endpoint.path;
+    this.socketPath = this.endpoint.kind === "pipe" ? this.endpoint.path : "";
     this.maxFrameBytes = options.maxFrameBytes ?? BRIDGE_MAX_FRAME_BYTES;
     this.maxBufferedBytes = options.maxBufferedBytes ?? BRIDGE_MAX_BUFFERED_BYTES;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? BRIDGE_HANDSHAKE_TIMEOUT_MS;
     this.maxConnections = options.maxConnections ?? BRIDGE_MAX_CONNECTIONS;
+  }
+
+  /** Pipe or socket path; on POSIX it is empty until `start()` creates it. */
+  get path(): string {
+    return this.socketPath;
   }
 
   get prefix(): string {
@@ -194,9 +209,12 @@ export class HostBridge {
   }
 
   private presents(presented: string, sessionID: string): boolean {
-    const expected = this.tokenFor(sessionID);
-    if (presented.length !== expected.length) return false;
-    return timingSafeEqual(Buffer.from(presented, "utf8"), Buffer.from(expected, "utf8"));
+    // Compare byte lengths: timingSafeEqual throws on a mismatch, and equal
+    // string lengths do not imply equal UTF-8 lengths.
+    const presentedBytes = Buffer.from(presented, "utf8");
+    const expectedBytes = Buffer.from(this.tokenFor(sessionID), "utf8");
+    if (presentedBytes.length !== expectedBytes.length) return false;
+    return timingSafeEqual(presentedBytes, expectedBytes);
   }
 
   /** Descriptor Vibe spawns for one session; `[]` while the bridge is disabled. */
@@ -238,9 +256,12 @@ export class HostBridge {
 
   async start(): Promise<void> {
     this.started ??= (async () => {
-      await sweepStaleEndpoints(dirname(this.endpoint.directory ?? this.path));
-      if (this.endpoint.directory !== undefined) {
-        mkdirSync(this.endpoint.directory, { recursive: true, mode: 0o700 });
+      if (this.endpoint.kind === "socket") {
+        await sweepStaleEndpoints(dirname(this.endpoint.directoryPrefix));
+        // Private before the bind, so the socket is never reachable by others.
+        this.directory = mkdtempSync(this.endpoint.directoryPrefix);
+        chmodSync(this.directory, 0o700);
+        this.socketPath = join(this.directory, SOCKET_NAME);
       }
       const server = createServer((socket) => this.accept(socket));
       this.server = server;
@@ -252,14 +273,11 @@ export class HostBridge {
           if (process.platform !== "win32") {
             try {
               // The pipe is same-user IPC: keep the socket owner-only even
-              // under a permissive umask, and keep its private directory tight.
+              // under a permissive umask.
               chmodSync(this.path, 0o600);
-              if (this.endpoint.directory !== undefined) {
-                chmodSync(this.endpoint.directory, 0o700);
-              }
             } catch {
-              // Filesystems without POSIX modes (or a racing reader) keep
-              // the existing directory mode; connectivity still works.
+              // Filesystems without POSIX modes (or a racing reader) rely on
+              // the private directory; connectivity still works.
             }
           }
           resolve();
@@ -270,8 +288,9 @@ export class HostBridge {
       await this.started;
     } catch (error) {
       this.server = undefined;
+      this.removeDirectory();
       this.options.onDisabled?.(
-        `host-tools bridge could not listen on ${this.path}: ${error instanceof Error ? error.message : String(error)}`,
+        `host-tools bridge could not listen on ${this.path || "a private socket"}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }
@@ -323,7 +342,7 @@ export class HostBridge {
       }
     });
     socket.on("error", () => socket.destroy());
-    socket.on("data", (chunk: string) => {
+    const consume = (chunk: string): void => {
       if (socket.destroyed) return;
       let remainder = chunk;
       while (remainder.length > 0) {
@@ -349,12 +368,11 @@ export class HostBridge {
         buffer = "";
         bufferedBytes = 0;
         if (line.length === 0) continue;
-        let frame: Record<string, unknown>;
-        try {
-          frame = JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          continue;
+        const parsed: unknown = JSON.parse(line);
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          throw new TypeError("bridge frame is not a JSON object");
         }
+        const frame = parsed as Record<string, unknown>;
         if (bound === undefined) {
           if (frame["kind"] !== "hello") continue;
           const session = frame["session"];
@@ -396,7 +414,38 @@ export class HostBridge {
           this.handlers.onCancel(bound.sessionID, frame["rpcId"]);
         }
       }
+    };
+    socket.on("data", (chunk: string) => {
+      // An error escaping a data listener would take down the host process.
+      try {
+        consume(chunk);
+      } catch (error) {
+        socket.destroy();
+        this.reportFrameError(error);
+      }
     });
+  }
+
+  private reportFrameError(error: unknown): void {
+    // Name only: parse and handler messages can quote the frame, and a hello
+    // frame carries the session token.
+    const kind = error instanceof Error ? error.name : typeof error;
+    try {
+      this.options.onFrameError?.(`host-tools bridge dropped a connection (${kind})`);
+    } catch {
+      // Logging never breaks the transport.
+    }
+  }
+
+  private removeDirectory(): void {
+    const directory = this.directory;
+    if (directory === undefined) return;
+    this.directory = undefined;
+    try {
+      rmSync(directory, { recursive: true, force: true });
+    } catch {
+      // A left directory is swept by the next generation.
+    }
   }
 
   async stop(): Promise<void> {
@@ -420,19 +469,7 @@ export class HostBridge {
         server.close(() => resolve());
       });
     }
-    if (process.platform !== "win32") {
-      try {
-        rmSync(this.path, { force: true });
-      } catch {
-        // Left socket file is swept by the next generation.
-      }
-      if (this.endpoint.directory !== undefined) {
-        try {
-          rmSync(this.endpoint.directory, { recursive: true, force: true });
-        } catch {
-          // As above.
-        }
-      }
-    }
+    // POSIX only: removes the socket with its directory (a pipe has neither).
+    this.removeDirectory();
   }
 }

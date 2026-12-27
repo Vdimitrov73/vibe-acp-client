@@ -282,6 +282,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
               binary: resolution.binary,
               script: fileURLToPath(new URL("./bridge.mjs", import.meta.url)),
               onDisabled: (message) => reportBridgeUnavailable(message),
+              onFrameError: (message) => notifier.warn(message),
             },
             {
               onHello: (sessionID, transport) =>
