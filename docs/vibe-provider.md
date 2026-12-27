@@ -382,7 +382,8 @@ either streams the install/upgrade command as the reply and spawns nothing.
 - **Durable sessions (Phase 2).** Delivery lineage (canonical prompt
   fingerprints = SHA-256 over rendered text + ordered image identities),
   journal counts, inflight markers, usage baselines, spend and titles
-  persist in `vibe-agent-sessions.json` (config dir, capped 50 rows) -
+  persist in `vibe-agent-sessions.json` (config dir, capped at the 50 newest
+  rows by `updatedAt`, with inflight and then stale rows kept first) -
   ids/counts/hashes/references only, never message text. Pending fork and
   revert cuts and journal ids filled by `ensureJournalIds` loads are persisted
   atomically with the row so branch operations survive reload/restart. An inflight
@@ -397,9 +398,12 @@ either streams the install/upgrade command as the reply and spawns nothing.
   event loop until the save completes or fails closed. The synchronous
   read/merge/write/rename sequence is retained for atomicity; a smaller
   asynchronous redesign was not justified without evidence of real lock
-  contention. Sharing one `vibe-agent-sessions.json` across multiple
-  concurrent OpenCode processes (for example, the Desktop app plus
-  `opencode serve`) is not yet coordinated and is tracked for `0.5.9`.
+  contention. Each process saves only the rows it changed, so processes
+  sharing one `vibe-agent-sessions.json` (for example, the Desktop app plus
+  `opencode serve`) keep each other's sessions; two processes driving the
+  same session are still last-writer-wins, because rows are loaded once per
+  process. A missing file reads as empty; lock or sharing errors are retried
+  briefly and then fail the turn with nothing sent.
 - **Allowance gate (Phase 2, see Trust boundary).** Before the first
   prompt of a session (and after model changes) the provider reads
   `_identity/read` + `_account/read` and fails closed unless the account
