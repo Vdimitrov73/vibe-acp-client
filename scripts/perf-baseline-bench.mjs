@@ -295,7 +295,9 @@ try {
         thinking: "high",
         messages: ["hi"],
       });
-      await waitFor(() => h.spares().some((s) => s.event === "warm_ready"));
+      const childStartsAtTurnEnd = h.events().filter((e) => e.event === "child_start").length;
+      const expectedWarms = h.turns()[0]?.replacementSpareTriggered ? 2 : 1;
+      await waitFor(() => h.spares().filter((s) => s.event === "warm_ready").length >= expectedWarms);
       const t = h.turns()[0];
       return {
         wallMs: m.wallMs,
@@ -303,6 +305,7 @@ try {
         firstTextMs: m.firstTextMs,
         spareState: t.spareState,
         reason: t.reason,
+        replacementSpareTriggered: t.replacementSpareTriggered,
         childSpawnInitMs: t.childSpawnInitMs,
         sessionOpenMs: t.sessionOpenMs,
         configWriteMs: t.configWriteMs,
@@ -313,6 +316,7 @@ try {
         promptToFirstTextMs: t.promptDispatchToFirstTextMs,
         firstTextToForwardMs: t.firstTextToForwardMs,
         totalMs: t.totalMs,
+        childStartsAtTurnEnd,
         childStarts: h.events().filter((e) => e.event === "child_start").length,
       };
     } finally {
@@ -581,22 +585,58 @@ try {
         h.runTurn({ sessionID: "ses-r1", modelId: "fake-model-a", thinking: "high", messages: ["1"] }),
         h.runTurn({ sessionID: "ses-r2", modelId: "fake-model-a", thinking: "high", messages: ["2"] }),
       ]);
-      await waitFor(() => h.spares().filter((s) => s.event === "warm_ready").length >= 2);
+      const childStartsAtTurnsDone = h.events().filter((e) => e.event === "child_start").length;
       const turns = h.turns();
       const adopted = turns.find((t) => t.spareState === "adopted_ready");
-      const cold = turns.find((t) => t.spareState !== "adopted_ready");
+      const second = turns.find((t) => t.spareState !== "adopted_ready");
+      const expectedWarms = second?.spareState === "adopted_warming" ? 3 : 2;
+      await waitFor(() => h.spares().filter((s) => s.event === "warm_ready").length >= expectedWarms);
       return {
         adoptedTotalMs: adopted.totalMs,
         adoptedSpawnMs: adopted.childSpawnInitMs,
-        coldState: cold.spareState,
-        coldTotalMs: cold.totalMs,
-        coldSpawnMs: cold.childSpawnInitMs,
+        secondState: second.spareState,
+        secondTotalMs: second.totalMs,
+        secondSpawnMs: second.childSpawnInitMs,
+        childStartsAtTurnsDone,
         childStarts: h.events().filter((e) => e.event === "child_start").length,
       };
     } finally {
       await h.cleanup();
     }
   });
+
+  // Two concurrent callers competing for one warming spare (n=3)
+  results.concurrent_two_callers_warming = await runSampled(
+    "Two concurrent callers competing for 1 warming spare",
+    3,
+    async () => {
+      const h = await createHarness(shared, {
+        scenarios: ["default", "model", "thinking"],
+        concurrency: 2,
+        delays: { initMs: 250, sessionNewMs: 40, setConfigMs: 30, billingMs: 25 },
+      });
+      try {
+        await Promise.all([
+          h.runTurn({ sessionID: "ses-rw1", modelId: "fake-model-a", thinking: "high", messages: ["1"] }),
+          h.runTurn({ sessionID: "ses-rw2", modelId: "fake-model-a", thinking: "high", messages: ["2"] }),
+        ]);
+        const turns = h.turns();
+        const adopted = turns.find((t) => t.spareState === "adopted_warming");
+        const lost = turns.find((t) => t.spareState !== "adopted_warming");
+        await waitFor(() => h.spares().filter((s) => s.event === "warm_ready").length >= 2);
+        return {
+          adoptedTotalMs: adopted.totalMs,
+          adoptedSpawnMs: adopted.childSpawnInitMs,
+          secondState: lost.spareState,
+          secondTotalMs: lost.totalMs,
+          secondSpawnMs: lost.childSpawnInitMs,
+          childStarts: h.events().filter((e) => e.event === "child_start").length,
+        };
+      } finally {
+        await h.cleanup();
+      }
+    },
+  );
 
   // Realistic-delay offline simulation (7000ms init, matching Phase 1 WSL2 vibe-acp init median; n=3)
   // NOTE: Simulated offline delay demonstrates provider mechanics under a 7s init assumption;
@@ -623,14 +663,50 @@ try {
         thinking: "high",
         messages: ["hi"],
       });
-      await waitFor(() => h.spares().some((s) => s.event === "warm_ready"), 20_000);
+      const childStartsAtTurnEnd = h.events().filter((e) => e.event === "child_start").length;
+      const expectedWarms = h.turns()[0]?.replacementSpareTriggered ? 2 : 1;
+      await waitFor(() => h.spares().filter((s) => s.event === "warm_ready").length >= expectedWarms, 25_000);
       const t = h.turns()[0];
       return {
         wallMs: m.wallMs,
         firstTextMs: m.firstTextMs,
         spareState: t.spareState,
+        reason: t.reason,
         childSpawnInitMs: t.childSpawnInitMs,
         totalMs: t.totalMs,
+        childStartsAtTurnEnd,
+        childStarts: h.events().filter((e) => e.event === "child_start").length,
+      };
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  results.realistic_7s_caseA_midwarm = await runSampled("Simulated 7s init - Case A mid-warm (request at +3500ms while spare warms)", 3, async () => {
+    const h = await createHarness(shared, {
+      scenarios: ["stream", "model", "thinking"],
+      delays: realisticDelays,
+    });
+    try {
+      await new Promise((r) => setTimeout(r, 3500));
+      const m = await h.runTurn({
+        sessionID: "ses-7s-a-mid",
+        modelId: "fake-model-a",
+        thinking: "high",
+        messages: ["hi"],
+      });
+      const childStartsAtTurnEnd = h.events().filter((e) => e.event === "child_start").length;
+      const expectedWarms = h.turns()[0]?.replacementSpareTriggered ? 2 : 1;
+      await waitFor(() => h.spares().filter((s) => s.event === "warm_ready").length >= expectedWarms, 25_000);
+      const t = h.turns()[0];
+      return {
+        wallMs: m.wallMs,
+        firstTextMs: m.firstTextMs,
+        spareState: t.spareState,
+        reason: t.reason,
+        childSpawnInitMs: t.childSpawnInitMs,
+        totalMs: t.totalMs,
+        childStartsAtTurnEnd,
         childStarts: h.events().filter((e) => e.event === "child_start").length,
       };
     } finally {

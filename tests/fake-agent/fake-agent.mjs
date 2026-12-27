@@ -1410,6 +1410,7 @@ function handleNotification(method, handler) {
 
 handleRequest(methods.agent.initialize, async (ctx) => {
   recordEvent("child_start", { pid: process.pid });
+  await maybeDelay("FAKE_AGENT_INIT_DELAY_MS");
   if (hasScenario("init-error")) {
     throw new RequestError(-32603, "initialize refused");
   }
@@ -1439,7 +1440,6 @@ handleRequest(methods.agent.initialize, async (ctx) => {
     logErr("init-crash: exiting before answering initialize");
     process.exit(1);
   }
-  await maybeDelay("FAKE_AGENT_INIT_DELAY_MS");
   recordEvent("initialize_done", { pid: process.pid });
   return {
     protocolVersion: PROTOCOL_VERSION,

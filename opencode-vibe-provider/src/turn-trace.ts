@@ -70,8 +70,11 @@ export type PerfSpareEvent = (typeof PERF_SPARE_EVENTS)[number];
 export const PERF_SPARE_STATES = [
   "not_needed",
   "adopted_ready",
+  "adopted_warming",
   "warming_bypassed_match",
   "warming_bypassed_mismatch",
+  "warming_lost_race",
+  "warming_failed",
   "cold_no_spare",
   "cold_cwd_mismatch",
   "cold_dead_spare",

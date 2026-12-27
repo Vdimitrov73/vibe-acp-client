@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { LanguageModelV3, LanguageModelV3StreamPart } from "@ai-sdk/provider";
+import { createVibeAgent, type VibeAgent, type VibeCoreOptions } from "vibe-acp-client/vibe";
 import { catalogCacheIdentity, discoverModels } from "../../src/discovery.js";
 import { createProviderPlugin } from "../../src/index.js";
 import { PACKAGE_NAME } from "../../src/publish.js";
@@ -182,6 +183,7 @@ interface HarnessOptions {
   readonly concurrency?: number;
   readonly sessionCwd?: string;
   readonly delays?: FakeDelays;
+  readonly createAgent?: (options: VibeCoreOptions) => Promise<VibeAgent>;
 }
 
 async function startProviderHarness(opts: HarnessOptions) {
@@ -291,6 +293,7 @@ async function startProviderHarness(opts: HarnessOptions) {
     catalogCachePath: cacheFile,
     sessionStorePath: storeFile,
     attachmentDir: attachDir,
+    ...(opts.createAgent === undefined ? {} : { createAgent: opts.createAgent }),
   });
   const teardown = (await (plugin as unknown as {
     setup(context: unknown): Promise<() => Promise<void>>;
@@ -367,12 +370,12 @@ async function startProviderHarness(opts: HarnessOptions) {
 }
 
 describe("offline provider performance baseline (actual provider + fake-agent)", () => {
-  it("Case A: first request while matching-cwd spare is warming bypasses it and double-spawns", async () => {
+  it("Case A: matching-cwd caller arriving mid-warm coalesces and adopts the warming spare without double-spawning", async () => {
     const before = await fakeAgentProcesses();
     const h = await startProviderHarness({
       scenarios: ["stream", "model", "thinking"],
       delays: {
-        initMs: 250,
+        initMs: 350,
         sessionNewMs: 30,
         setConfigMs: 20,
         billingMs: 20,
@@ -381,7 +384,8 @@ describe("offline provider performance baseline (actual provider + fake-agent)",
       },
     });
 
-    // Dispatch immediately while the prestart spare is still in initialize.
+    // Wait briefly so the warming spare is actively mid-initialize, then send Turn 1.
+    await new Promise((resolve) => setTimeout(resolve, 100));
     const res = await h.runTurn({
       sessionID: "ses-case-a-secret-id",
       modelId: "fake-model-a",
@@ -390,15 +394,12 @@ describe("offline provider performance baseline (actual provider + fake-agent)",
     });
     expect(res.text).toContain("Hello from the fake agent.");
 
-    // Wait for the background warming spare to settle before counting spawns.
-    await waitFor(() => h.sparePerfs().some((s) => s.event === "warm_ready"));
-
     const turns = h.turnPerfs();
     expect(turns).toHaveLength(1);
     const turn = turns[0]!;
-    expect(turn.spareState).toBe("warming_bypassed_match");
-    expect(turn.reason).toBe("created_initial");
-    expect(turn.childSpawnInitMs).toBeGreaterThanOrEqual(240);
+    expect(turn.spareState).toBe("adopted_warming");
+    expect(turn.reason).toBe("adopted_prewarm");
+    expect(turn.replacementSpareTriggered).toBe(true);
     expect(turn.modelWrites).toBe(1);
     expect(turn.thinkingWrites).toBe(1);
     expect(turn.allowanceCheckCount).toBe(1);
@@ -411,8 +412,11 @@ describe("offline provider performance baseline (actual provider + fake-agent)",
     );
     expect(turn.firstTextToForwardMs).not.toBeNull();
 
-    const childStarts = h.events().filter((e) => e["event"] === "child_start");
-    expect(childStarts).toHaveLength(2);
+    // Only 1 session_new occurred (on the adopted warming spare); total children
+    // after the post-adoption replacement warm finishes is 2 (1 adopted + 1 replacement).
+    expect(h.events().filter((e) => e["event"] === "session_new")).toHaveLength(1);
+    await waitFor(() => h.sparePerfs().filter((s) => s.event === "warm_ready").length >= 2);
+    expect(h.events().filter((e) => e["event"] === "child_start")).toHaveLength(2);
 
     // Privacy check: no prompt, session ID, model name, or path in perf JSONL.
     const rawPerf = readFileSync(h.perfFile, "utf8");
@@ -666,34 +670,186 @@ describe("offline provider performance baseline (actual provider + fake-agent)",
     expect(await waitForFakeAgentCount(before)).toBeLessThanOrEqual(before);
   });
 
-  it("handles cancellation cleanly while a spare is warming and cleans up all children", async () => {
+  it("Opt #1 regression: two concurrent matching-cwd callers on one warming spare grant adoption to at most one", async () => {
     const before = await fakeAgentProcesses();
+    const agents: VibeAgent[] = [];
     const h = await startProviderHarness({
-      scenarios: ["cancel", "model", "thinking"],
-      delays: { initMs: 200 },
+      scenarios: ["default", "model", "thinking"],
+      concurrency: 2,
+      delays: { initMs: 300, sessionNewMs: 20 },
+      createAgent: async (options) => {
+        const agent = await createVibeAgent(options);
+        agents.push(agent);
+        return agent;
+      },
     });
 
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(new Error("user cancelled")), 120);
-    const res = await h.runTurn({
-      sessionID: "ses-cancel-1",
-      modelId: "fake-model-a",
-      thinking: "high",
-      messages: ["cancel me"],
-      abortSignal: controller.signal,
-    });
-    expect(res.parts.some((p) => p.type === "error" || p.type === "finish")).toBe(true);
+    const [r1, r2] = await Promise.all([
+      h.runTurn({
+        sessionID: "ses-warm-race-1",
+        modelId: "fake-model-a",
+        thinking: "high",
+        messages: ["caller 1"],
+      }),
+      h.runTurn({
+        sessionID: "ses-warm-race-2",
+        modelId: "fake-model-a",
+        thinking: "high",
+        messages: ["caller 2"],
+      }),
+    ]);
+    expect(r1.text).toContain("Hello from fake-vibe.");
+    expect(r2.text).toContain("Hello from fake-vibe.");
 
     const turns = h.turnPerfs();
-    expect(turns).toHaveLength(1);
-    expect(turns[0]?.outcome).toBe("aborted");
+    expect(turns).toHaveLength(2);
+    const adopted = turns.filter((t) => t.spareState === "adopted_warming");
+    const lost = turns.filter((t) => t.spareState === "warming_lost_race");
+    expect(adopted).toHaveLength(1);
+    expect(adopted[0]?.reason).toBe("adopted_prewarm");
+    expect(lost).toHaveLength(1);
+    expect(lost[0]?.reason).toBe("created_initial");
+
+    // Two distinct sessions created on two distinct VibeAgent instances (no sharing).
+    expect(h.events().filter((e) => e["event"] === "session_new")).toHaveLength(2);
+    expect(new Set(agents).size).toBe(agents.length);
+    expect(agents.length).toBeGreaterThanOrEqual(2);
 
     await h.teardown();
     cleanups.pop();
     expect(await waitForFakeAgentCount(before)).toBeLessThanOrEqual(before);
   });
 
-  it("two concurrent callers competing for one ready spare: exactly one adopts, one cold-spawns", async () => {
+  it("Opt #1 regression: aborting while awaiting a warming spare rejects promptly without killing the spare", async () => {
+    const before = await fakeAgentProcesses();
+    const h = await startProviderHarness({
+      scenarios: ["default", "model", "thinking"],
+      delays: { initMs: 600 },
+    });
+
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new Error("user cancelled while waiting")), 80);
+    const aborted = await h.runTurn({
+      sessionID: "ses-abort-wait",
+      modelId: "fake-model-a",
+      thinking: "high",
+      messages: ["cancel before warm completes"],
+      abortSignal: controller.signal,
+    });
+    expect(aborted.parts.some((p) => p.type === "error" || p.type === "finish")).toBe(true);
+
+    const firstTurn = h.turnPerfs()[0]!;
+    expect(firstTurn.outcome).toBe("aborted");
+    expect(firstTurn.totalMs).toBeLessThan(500);
+
+    // The warming spare was NOT killed by the aborted caller: it becomes ready
+    // and serves a subsequent turn via adopted_ready (0ms spawn).
+    await waitFor(() => h.sparePerfs().some((s) => s.event === "warm_ready"));
+    const follow = await h.runTurn({
+      sessionID: "ses-after-abort-wait",
+      modelId: "fake-model-a",
+      thinking: "high",
+      messages: ["adopt preserved spare"],
+    });
+    expect(follow.text).toContain("Hello from fake-vibe.");
+
+    const secondTurn = h.turnPerfs()[1]!;
+    expect(secondTurn.outcome).toBe("ok");
+    expect(secondTurn.spareState).toBe("adopted_ready");
+    expect(secondTurn.reason).toBe("adopted_prewarm");
+    expect(secondTurn.childSpawnInitMs).toBe(0);
+
+    await h.teardown();
+    cleanups.pop();
+    expect(await waitForFakeAgentCount(before)).toBeLessThanOrEqual(before);
+  });
+
+  it("Opt #1 regression: warming spare initialize failure (init-error and init-crash) falls back cleanly to cold spawn", async () => {
+    const before = await fakeAgentProcesses();
+
+    for (const failScenario of ["init-error", "init-crash"] as const) {
+      let spawnCount = 0;
+      const h = await startProviderHarness({
+        scenarios: ["default", "model", "thinking"],
+        delays: { initMs: 50 },
+        createAgent: (options) => {
+          spawnCount += 1;
+          if (spawnCount === 1) {
+            const args = (options.args ?? []).map((arg, idx, list) =>
+              list[idx - 1] === "--init-delay-ms" ? "150" : arg,
+            );
+            return createVibeAgent({
+              ...options,
+              args: [...args, "--scenario", failScenario],
+            });
+          }
+          return createVibeAgent(options);
+        },
+      });
+
+      const res = await h.runTurn({
+        sessionID: `ses-fail-fallback-${failScenario}`,
+        modelId: "fake-model-a",
+        thinking: "high",
+        messages: ["fallback after warm failure"],
+      });
+      expect(res.text).toContain("Hello from fake-vibe.");
+
+      const turn = h.turnPerfs()[0]!;
+      expect(turn.outcome).toBe("ok");
+      expect(turn.spareState).toBe("warming_failed");
+      expect(turn.reason).toBe("created_initial");
+      expect(h.sparePerfs().some((s) => s.event === "warm_failed")).toBe(true);
+
+      await h.teardown();
+      cleanups.pop();
+    }
+
+    expect(await waitForFakeAgentCount(before)).toBeLessThanOrEqual(before);
+  });
+
+  it("Opt #1 regression: different-cwd caller bypasses an unrelated warming spare immediately", async () => {
+    const before = await fakeAgentProcesses();
+    const otherCwd = makeTempDir("vibe-perf-diff-warm-");
+    let spareReadyAt = 0;
+    const h = await startProviderHarness({
+      scenarios: ["default", "model", "thinking"],
+      sessionCwd: otherCwd,
+      delays: { initMs: 50 },
+      createAgent: async (options) => {
+        // Give the projectDir warming spare a long 1200ms init delay while
+        // otherCwd cold-spawns fast, proving otherCwd does NOT wait on it.
+        const isOther = options.projectDir === otherCwd;
+        const args = (options.args ?? []).map((arg, idx, list) =>
+          list[idx - 1] === "--init-delay-ms" ? (isOther ? "50" : "1200") : arg,
+        );
+        const agent = await createVibeAgent({ ...options, args });
+        if (!isOther && spareReadyAt === 0) spareReadyAt = Date.now();
+        return agent;
+      },
+    });
+
+    const res = await h.runTurn({
+      sessionID: "ses-diff-cwd-bypass",
+      modelId: "fake-model-a",
+      thinking: "high",
+      messages: ["bypass unrelated warm"],
+    });
+    const turnDoneAt = Date.now();
+    expect(res.text).toContain("Hello from fake-vibe.");
+
+    const turn = h.turnPerfs()[0]!;
+    expect(turn.spareState).toBe("warming_bypassed_mismatch");
+    expect(turn.reason).toBe("created_initial");
+    // Turn completed before the unrelated slow spare finished warming.
+    expect(spareReadyAt === 0 || turnDoneAt <= spareReadyAt).toBe(true);
+
+    await h.teardown();
+    cleanups.pop();
+    expect(await waitForFakeAgentCount(before)).toBeLessThanOrEqual(before);
+  });
+
+  it("two concurrent callers competing for one ready spare: caller 1 adopts ready, caller 2 coalesces with replacement", async () => {
     const before = await fakeAgentProcesses();
     const h = await startProviderHarness({
       scenarios: ["default", "model", "thinking"],
@@ -722,15 +878,13 @@ describe("offline provider performance baseline (actual provider + fake-agent)",
 
     const turns = h.turnPerfs();
     expect(turns).toHaveLength(2);
-    const adopted = turns.filter((t) => t.spareState === "adopted_ready");
-    const cold = turns.filter((t) => t.spareState !== "adopted_ready");
-    expect(adopted).toHaveLength(1);
-    expect(cold).toHaveLength(1);
-    expect(adopted[0]?.childSpawnInitMs).toBe(0);
-    expect(cold[0]?.childSpawnInitMs).toBeGreaterThanOrEqual(190);
-    // 1 initial ready spare (adopted by caller 1) + 1 replacement spare + 1 cold spawn for caller 2 = 3.
-    await waitFor(() => h.sparePerfs().filter((s) => s.event === "warm_ready").length >= 2);
-    expect(h.events().filter((e) => e["event"] === "child_start")).toHaveLength(3);
+    const adoptedReady = turns.filter((t) => t.spareState === "adopted_ready");
+    const adoptedWarming = turns.filter((t) => t.spareState === "adopted_warming");
+    expect(adoptedReady).toHaveLength(1);
+    expect(adoptedWarming).toHaveLength(1);
+    expect(adoptedReady[0]?.childSpawnInitMs).toBe(0);
+    expect(adoptedWarming[0]?.childSpawnInitMs).toBeGreaterThanOrEqual(150);
+    expect(h.events().filter((e) => e["event"] === "session_new")).toHaveLength(2);
 
     await h.teardown();
     cleanups.pop();

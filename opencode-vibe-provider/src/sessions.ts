@@ -714,6 +714,7 @@ export class SessionRegistry {
     | undefined;
   private spareWarming = false;
   private spareWarmCwd: string | undefined;
+  private spareWarmWaiter = false;
   private spareWarmPromise: Promise<void> | undefined;
   private spareDisposePromise: Promise<void> | undefined;
   private loading: Promise<void> | undefined;
@@ -1835,17 +1836,23 @@ export class SessionRegistry {
 
   /** Warms the prestart spare for a directory (R17); failures are notices. */
   warmSpare(cwd: string): void {
-    this.spareWarmPromise = this.warmSpareNow(cwd).catch(() => undefined);
+    if (this.deps.prestart === false || this.spareWarming || this.disposed) {
+      return;
+    }
+    const work = this.warmSpareNow(cwd)
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.spareWarmPromise === work) this.spareWarmPromise = undefined;
+      });
+    this.spareWarmPromise = work;
   }
 
   private async warmSpareNow(cwd: string): Promise<void> {
     if (this.deps.prestart === false || this.spareWarming || this.disposed) {
       return;
     }
-    if (this.spare !== undefined) {
-      if (this.spareAlive(this.spare.agent)) return;
-      await this.disposeSpare(this.spare);
-      if (this.disposed) return;
+    if (this.spare !== undefined && this.spareAlive(this.spare.agent)) {
+      return;
     }
     this.spareWarming = true;
     this.spareWarmCwd = cwd;
@@ -1860,6 +1867,10 @@ export class SessionRegistry {
       elicitation: ((request: unknown) => Promise<unknown>) | null;
     } = { onEvent: null, permission: null, elicitation: null };
     try {
+      if (this.spare !== undefined) {
+        await this.disposeSpare(this.spare);
+        if (this.disposed) return;
+      }
       const createAgent = this.deps.createAgent ?? createVibeAgent;
       const agent = await createAgent({
         projectDir: cwd,
@@ -1926,6 +1937,61 @@ export class SessionRegistry {
       this.spareWarming = false;
       this.spareWarmCwd = undefined;
     }
+  }
+
+  /**
+   * Waits for an in-flight matching-cwd spare warm when no other caller has
+   * already claimed it. Respects the caller's AbortSignal without disturbing
+   * the warming spare and removes listeners in all outcomes.
+   */
+  private async awaitMatchingSpareWarm(
+    cwd: string,
+    signal: AbortSignal | undefined,
+  ): Promise<"waited" | "lost_race" | "not_matching"> {
+    const warm = this.spareWarmPromise;
+    if (
+      this.spare !== undefined ||
+      !this.spareWarming ||
+      warm === undefined ||
+      this.spareWarmCwd === undefined ||
+      !this.sameCwd(this.spareWarmCwd, cwd)
+    ) {
+      return "not_matching";
+    }
+    if (this.spareWarmWaiter) {
+      return "lost_race";
+    }
+    if (isSignalAborted(signal)) throw abortErrorOf(signal as AbortSignal);
+    this.spareWarmWaiter = true;
+    let onAbort: (() => void) | undefined;
+    try {
+      if (signal === undefined) {
+        await warm;
+      } else {
+        await new Promise<void>((resolveWait, rejectWait) => {
+          onAbort = () => rejectWait(abortErrorOf(signal));
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener("abort", onAbort, { once: true });
+          void warm.then(
+            () => resolveWait(),
+            () => resolveWait(),
+          );
+        });
+      }
+    } finally {
+      if (signal !== undefined && onAbort !== undefined) {
+        signal.removeEventListener("abort", onAbort);
+      }
+      this.spareWarmWaiter = false;
+    }
+    if (this.disposed) {
+      throw new Error("vibe-agent: the session registry is disposed");
+    }
+    if (isSignalAborted(signal)) throw abortErrorOf(signal as AbortSignal);
+    return "waited";
   }
 
   private armSpareIdle(spare: NonNullable<SessionRegistry["spare"]>): void {
@@ -3029,6 +3095,18 @@ export class SessionRegistry {
     const bridgeServers = this.bridgeServers(input.sessionID);
     let agent: VibeAgent;
     let adoptedSpare = false;
+    let waitedForWarm = false;
+    let warmLostRace = false;
+    const warmWaitStart = perf === undefined ? 0 : performance.now();
+    if (this.spare === undefined && this.spareWarming) {
+      const waitOutcome = await this.awaitMatchingSpareWarm(input.cwd, input.signal);
+      if (waitOutcome === "waited") {
+        waitedForWarm = true;
+        if (perf !== undefined) perf.childSpawnInitMs += performance.now() - warmWaitStart;
+      } else if (waitOutcome === "lost_race") {
+        warmLostRace = true;
+      }
+    }
     const spare = this.spare;
     const spareAliveNow =
       spare !== undefined && this.sameCwd(spare.cwd, input.cwd)
@@ -3036,7 +3114,15 @@ export class SessionRegistry {
         : false;
     if (perf !== undefined) {
       if (spare !== undefined && this.sameCwd(spare.cwd, input.cwd)) {
-        perf.spareState = spareAliveNow ? "adopted_ready" : "cold_dead_spare";
+        if (spareAliveNow) {
+          perf.spareState = waitedForWarm ? "adopted_warming" : "adopted_ready";
+        } else {
+          perf.spareState = waitedForWarm ? "warming_failed" : "cold_dead_spare";
+        }
+      } else if (waitedForWarm) {
+        perf.spareState = "warming_failed";
+      } else if (warmLostRace) {
+        perf.spareState = "warming_lost_race";
       } else if (spare !== undefined) {
         perf.spareState = "cold_cwd_mismatch";
       } else if (this.deps.prestart === false) {
