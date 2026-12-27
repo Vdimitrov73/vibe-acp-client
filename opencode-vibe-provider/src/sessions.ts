@@ -600,6 +600,38 @@ function extractToolReply(
   };
 }
 
+/** How many user messages, as delivery counts them, precede the parked result. */
+function userMessagesBeforeResult(prompt: LanguageModelV3Prompt, parkId: string): number {
+  const at = prompt.findLastIndex(
+    (message) =>
+      message.role === "tool" &&
+      message.content.some((part) => part.type === "tool-result" && part.toolCallId === parkId),
+  );
+  return extractUserMessages(at === -1 ? prompt : prompt.slice(0, at)).length;
+}
+
+/**
+ * Where a continuation's undelivered user messages begin (C3): strictly after
+ * the last recorded fingerprint, by position, so a repeated "yes" is not taken
+ * for the delivered one. If the host trimmed or compacted history under the
+ * parked turn, the recorded tail can only sit before the parked result, and
+ * anything after that result is new.
+ */
+function followUpStart(
+  delivered: readonly string[],
+  planned: readonly PlannedMessage[],
+  beforeResult: number,
+): { readonly start: number; readonly aligned: boolean } {
+  if (delivered.every((fingerprint, index) => planned[index]?.fingerprint === fingerprint)) {
+    return { start: delivered.length, aligned: true };
+  }
+  const last = delivered[delivered.length - 1];
+  for (let i = beforeResult - 1; i >= 0; i -= 1) {
+    if (planned[i]?.fingerprint === last) return { start: i + 1, aligned: false };
+  }
+  return { start: beforeResult, aligned: false };
+}
+
 export class SessionRegistry {
   private readonly deps: SessionRegistryDeps;
   private readonly entries = new Map<string, Entry>();
@@ -639,9 +671,16 @@ export class SessionRegistry {
   private spareWarming = false;
   private spareWarmPromise: Promise<void> | undefined;
   private spareDisposePromise: Promise<void> | undefined;
-  private loaded = false;
+  private loading: Promise<void> | undefined;
   /** Session ids this process deleted since the last save (store tombstones). */
   private deletedIDs = new Set<string>();
+  /** Per session: the row content last loaded or saved, and its `updatedAt`. */
+  private readonly persisted = new Map<
+    string,
+    { readonly content: string; readonly updatedAt: number }
+  >();
+  /** Overflow evictions not yet saved, with the `updatedAt` that was evicted. */
+  private readonly evicted = new Map<string, number>();
   private disposed = false;
 
   constructor(deps: SessionRegistryDeps = {}) {
@@ -923,6 +962,7 @@ export class SessionRegistry {
     this.advertisedPending.delete(sessionID);
     if (entry !== undefined) {
       this.entries.delete(sessionID);
+      this.persisted.delete(sessionID);
       this.deletedIDs.add(sessionID);
       if (entry.kind === "live") await this.disposeLive(entry);
       await this.persistAll().catch(() => undefined);
@@ -944,7 +984,11 @@ export class SessionRegistry {
     await this.ensureLoaded().catch(() => undefined);
     const entries = [...this.entries.values()];
     for (const [sessionID, entry] of this.entries) {
-      if (entry.kind === "live") this.entries.set(sessionID, this.toRetired(entry));
+      // A turn still in flight keeps its marker on disk, so the next start
+      // verifies the delivery instead of silently resending it.
+      if (entry.kind === "live") {
+        this.entries.set(sessionID, this.toRetired(entry, { keepInflight: true }));
+      }
     }
     await this.persistAll().catch(() => undefined);
     this.entries.clear();
@@ -1011,6 +1055,8 @@ export class SessionRegistry {
     const park = entry.park;
     if (park === undefined) return;
     entry.park = undefined;
+    // The abandoned turn keeps running unobserved: its asks now fail closed.
+    entry.bridge.current = null;
     try {
       this.deps.bridge?.reply(entry.sessionID, park.rpcId, {
         ok: false,
@@ -1842,6 +1888,7 @@ export class SessionRegistry {
       live.activeTurn = undefined;
       live.turnInFlight = false;
       live.inflight = undefined;
+      live.bridge.current = null;
       live.onEvent.current = null;
       live.turnSignal = undefined;
       live.recovering = false;
@@ -1849,6 +1896,9 @@ export class SessionRegistry {
     }
     const reply = extractToolReply(input.prompt, park.id);
     live.park = undefined;
+    // Vibe resumes as soon as the reply lands, so its permission asks are
+    // bound to this request (signal, agent) first.
+    live.bridge.current = this.permissionBridgeFor(live, input);
     try {
       this.deps.bridge?.reply(live.sessionID, park.rpcId, reply);
     } catch {
@@ -1883,6 +1933,7 @@ export class SessionRegistry {
     };
     live.onEvent.current = continuationHandler;
     live.turnSignal = signal;
+    let followHandler: ((event: SessionUpdateEvent) => void) | undefined;
     let delivered = false;
     const commitDelivery = (): void => {
       if (delivered) return;
@@ -1935,7 +1986,12 @@ export class SessionRegistry {
 
       // A steered user message in the same request follows as its own prompt.
       const planned = plannedMessagesOf(input.prompt).messages;
-      const fresh = planned.filter((m) => !live.deliveredFingerprints.includes(m.fingerprint));
+      const { start, aligned } = followUpStart(
+        live.deliveredFingerprints,
+        planned,
+        userMessagesBeforeResult(input.prompt, park.id),
+      );
+      const fresh = planned.slice(start);
       if (fresh.length === 0) {
         return {
           text: active.converter.text + converter.text,
@@ -1948,19 +2004,29 @@ export class SessionRegistry {
       const followFingerprints = planned.map((m) => m.fingerprint);
       const followLastText = fresh[fresh.length - 1]?.text ?? followText;
       const followConverter = new TurnConverter();
-      const followHandler = (event: SessionUpdateEvent): void => {
+      followHandler = (event: SessionUpdateEvent): void => {
         if (live.recovering) return;
         this.noteAcceptance(live, event);
         live.tracker.observe(event);
         for (const part of followConverter.handle(event)) input.onPart?.(part);
       };
+      // One image list per user message, parallel to the fingerprints: keep
+      // the recorded lists for delivered messages, then add the new ones.
+      const forwardImages = this.forwardsImages(live, input.modelId);
+      const followImages = planned.map((message, index): ImageRef[] => {
+        if (aligned && index < start) return live.deliveredImages[index] ?? [];
+        if (!forwardImages) return [];
+        return message.images.map((image) => this.storeImage(image));
+      });
+      const followRefs = followImages.slice(start).flat().slice(0, MAX_IMAGES_PER_PROMPT);
+      const followBlocks = this.imageBlocks(live, followText, followRefs, false, planned);
       live.onEvent.current = followHandler;
       live.turnSignal = signal;
       live.turnInFlight = true;
       live.tracker.beginTurn();
       live.inflight = {
         deliveredFingerprints: followFingerprints,
-        imageRefs: [],
+        imageRefs: followRefs,
         messagesBefore: live.messages,
         lastText: followLastText,
         seed: false,
@@ -1973,21 +2039,24 @@ export class SessionRegistry {
           `vibe-agent: delivery state could not be recorded before dispatch (${errorText(error)}); nothing was sent.`,
         );
       }
+      if (this.disposed) {
+        live.inflight = undefined;
+        throw new Error("vibe-agent: the session registry is disposed; nothing was sent.");
+      }
       if (signal?.aborted === true) {
         live.inflight = undefined;
         await this.persistEntry(live).catch(() => undefined);
         throw abortErrorOf(signal);
       }
       try {
-        const followResult = await live.agent.runTask(followText, {
+        const followResult = await live.agent.runTask(followBlocks, {
           ...(signal === undefined ? {} : { signal }),
         });
         for (const part of followConverter.finishParts()) input.onPart?.(part);
         const followUsage = live.tracker.settle(followResult.usage);
-        live.journal.push({
-          covers: Math.max(0, planned.length - live.deliveredFingerprints.length),
-        });
+        live.journal.push({ covers: fresh.length });
         live.deliveredFingerprints = followFingerprints;
+        live.deliveredImages = followImages;
         live.inflight = undefined;
         live.messages += 1;
         live.turnInFlight = false;
@@ -2001,14 +2070,20 @@ export class SessionRegistry {
       } catch (error) {
         live.tracker.settle(undefined);
         await this.handleDispatchFailure(live, error).catch(() => undefined);
-        throw error;
+        throw isAllowanceExhausted(error) ? translatedAllowanceError(live.balance) : error;
       }
     } finally {
       if (signal !== undefined && abortHandler !== undefined) {
         signal.removeEventListener("abort", abortHandler);
       }
-      if (live.onEvent.current === continuationHandler) live.onEvent.current = null;
+      if (
+        live.onEvent.current === continuationHandler ||
+        live.onEvent.current === followHandler
+      ) {
+        live.onEvent.current = null;
+      }
       if (live.activeTurn === active) live.activeTurn = undefined;
+      live.bridge.current = null;
       live.turnInFlight = false;
       live.turnSignal = undefined;
       live.recovering = false;
@@ -2281,11 +2356,7 @@ export class SessionRegistry {
     // Build the delivery: seed text or incremental units, plus image
     // blocks for the messages this prompt actually carries.
     const seed = seedNow || plan.seed;
-    const runtimeImage =
-      (live.agent.ledger.raw as { agentCapabilities?: { promptCapabilities?: { image?: unknown } } })
-        .agentCapabilities?.promptCapabilities?.image === true;
-    const visionOk = this.deps.visionForModel?.(input.modelId) !== false;
-    const forwardImages = runtimeImage && visionOk && this.deps.attachments !== undefined;
+    const forwardImages = this.forwardsImages(live, input.modelId);
     const deliveredImages: ImageRef[][] = planned.map((message) => {
       if (!forwardImages) return [];
       return message.images.map((image) => this.storeImage(image));
@@ -2351,6 +2422,12 @@ export class SessionRegistry {
         `vibe-agent: delivery state could not be recorded before dispatch (${errorText(error)}); nothing was sent.`,
       );
     }
+    // Shutdown may have started before the marker was written (persistEntry
+    // is a no-op once disposed): nothing is dispatched unrecorded.
+    if (this.disposed) {
+      live.inflight = undefined;
+      throw new Error("vibe-agent: the session registry is disposed; nothing was sent.");
+    }
     // An abort may land while the marker is being persisted; nothing has
     // been dispatched yet, so clear the marker instead of retiring the
     // session as unverified.
@@ -2372,21 +2449,7 @@ export class SessionRegistry {
         ];
 
     const converter = new TurnConverter();
-    live.bridge.current =
-      this.deps.permission === undefined
-        ? null
-        : createPermissionBridge({
-            assert: (assertInput) =>
-              this.deps.permission?.permission.assert(assertInput) ??
-              Promise.reject(new Error("permission surface unavailable")),
-            context: {
-              sessionID: input.sessionID,
-              cwd: input.cwd,
-              ...(input.agentName === undefined ? {} : { agent: input.agentName }),
-            },
-            hostTools: live.advertTools.map((tool) => tool.name),
-            signal: input.signal ?? new AbortController().signal,
-          });
+    live.bridge.current = this.permissionBridgeFor(live, input);
     live.onEvent.current = (event) => {
       if (live.recovering) return;
       this.noteAcceptance(live, event);
@@ -2480,14 +2543,15 @@ export class SessionRegistry {
         ? translatedAllowanceError(live.balance)
         : error;
     } finally {
-      live.bridge.current = null;
       if (live.park === undefined) {
+        live.bridge.current = null;
         live.onEvent.current = null;
         live.activeTurn = undefined;
         live.turnInFlight = false;
       }
       // Parked: the turn is still in flight on the detached completion;
-      // turnInFlight stays true until continueParked settles it.
+      // turnInFlight stays true until continueParked settles it, and the
+      // permission bridge stays up for asks made meanwhile.
       live.turnSignal = undefined;
       live.recovering = false;
       if (
@@ -2538,12 +2602,33 @@ export class SessionRegistry {
     }
   }
 
+  /** Host permission asks for one request's turn; null without a host surface. */
+  private permissionBridgeFor(
+    live: LiveEntry,
+    input: SessionRunInput,
+  ): LiveEntry["bridge"]["current"] {
+    if (this.deps.permission === undefined) return null;
+    return createPermissionBridge({
+      assert: (assertInput) =>
+        this.deps.permission?.permission.assert(assertInput) ??
+        Promise.reject(new Error("permission surface unavailable")),
+      context: {
+        sessionID: input.sessionID,
+        cwd: input.cwd,
+        ...(input.agentName === undefined ? {} : { agent: input.agentName }),
+      },
+      hostTools: live.advertTools.map((tool) => tool.name),
+      signal: input.signal ?? new AbortController().signal,
+    });
+  }
+
   /** Settles a failed dispatch by failure class (see header failure rules). */
   private async handleDispatchFailure(live: LiveEntry, error: unknown): Promise<void> {
     live.turnInFlight = false;
     if (this.disposed) {
-      // Registry teardown already disposed this agent and cleared its entry.
-      live.inflight = undefined;
+      // disposeAll may not have snapshotted this entry yet: only proven
+      // non-delivery may clear the marker.
+      if (isAllowanceExhausted(error) || isPreAdmission(error)) live.inflight = undefined;
       return;
     }
     if (isAllowanceExhausted(error)) {
@@ -2563,6 +2648,15 @@ export class SessionRegistry {
     this.entries.set(live.sessionID, retired);
     await this.disposeLive(live);
     if (!this.disposed) await this.persistAll().catch(() => undefined);
+  }
+
+  /** Runtime capability, catalogue vision and an attachment store must agree. */
+  private forwardsImages(live: LiveEntry, modelId: string): boolean {
+    const runtimeImage =
+      (live.agent.ledger.raw as { agentCapabilities?: { promptCapabilities?: { image?: unknown } } })
+        .agentCapabilities?.promptCapabilities?.image === true;
+    const visionOk = this.deps.visionForModel?.(modelId) !== false;
+    return runtimeImage && visionOk && this.deps.attachments !== undefined;
   }
 
   private imageBlocks(
@@ -2904,9 +2998,12 @@ export class SessionRegistry {
   ): void {
     const expected = inflight.messagesBefore + 1;
     const last = replay[replay.length - 1] ?? "";
+    // Positive evidence only (D1): every string ends with "", so an empty
+    // side never proves delivery.
     const tailMatches =
-      last === inflight.lastText ||
-      (inflight.lastText.length > 0 && (last.endsWith(inflight.lastText) || inflight.lastText.endsWith(last)));
+      inflight.lastText.length > 0 &&
+      last.length > 0 &&
+      (last.endsWith(inflight.lastText) || inflight.lastText.endsWith(last));
     if (replay.length !== expected || !tailMatches) {
       entry.stale = true;
       entry.inflight = inflight;
@@ -3090,7 +3187,10 @@ export class SessionRegistry {
   private async persistEntry(entry: LiveEntry): Promise<void> {
     if (this.disposed) return;
     this.entries.set(entry.sessionID, entry);
+    // Evict first so this same write carries the overflow removals (B3).
+    const evicted = this.evictOverflow();
     await this.persistAll();
+    if (evicted) this.sweepAttachments();
   }
 
   private async persistAfterSettle(live: LiveEntry): Promise<void> {
@@ -3113,24 +3213,55 @@ export class SessionRegistry {
     }
   }
 
+  /**
+   * Saves only the rows that changed since this process last loaded or saved
+   * them, so an unchanged snapshot never overwrites a peer's newer row (B4).
+   */
   private async persistAll(): Promise<void> {
-    const rows = [...this.entries.entries()]
-      .filter(([, entry]) => entry.vibeSessionId.length > 0)
-      .map(([sessionID, entry]) => this.toRow(entry, sessionID));
+    const updatedAt = Date.now();
+    const rows: SessionRow[] = [];
+    const contents = new Map<string, string>();
+    for (const [sessionID, entry] of this.entries) {
+      if (entry.vibeSessionId.length === 0) continue;
+      const row = this.toRow(entry, sessionID);
+      const content = JSON.stringify(row);
+      if (this.persisted.get(sessionID)?.content === content) continue;
+      contents.set(sessionID, content);
+      rows.push({ ...row, updatedAt });
+    }
     const deleted = [...this.deletedIDs];
-    await this.store.save(rows, deleted);
+    const evicted = [...this.evicted].map(([sessionID, seen]) => ({
+      sessionID,
+      updatedAt: seen,
+    }));
+    if (rows.length === 0 && deleted.length === 0 && evicted.length === 0) return;
+    await this.store.save(rows, deleted, evicted);
+    for (const [sessionID, content] of contents) {
+      this.persisted.set(sessionID, { content, updatedAt });
+    }
     for (const id of deleted) this.deletedIDs.delete(id);
+    for (const { sessionID } of evicted) this.evicted.delete(sessionID);
   }
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
-    const rows = await Promise.resolve(this.store.load()).catch(
-      () => [] as SessionRow[],
-    );
+  /**
+   * Loads stored rows once. A store that exists but cannot be read fails the
+   * caller, and is retried next time, instead of reading as empty (B4).
+   */
+  private ensureLoaded(): Promise<void> {
+    this.loading ??= this.loadRows().catch((error: unknown) => {
+      this.loading = undefined;
+      const message = `vibe-agent: the session store could not be read (${errorText(error)})`;
+      this.deps.onNotice?.("error", message);
+      throw new Error(`${message}; nothing was sent.`);
+    });
+    return this.loading;
+  }
+
+  private async loadRows(): Promise<void> {
+    const rows = await this.store.load();
     for (const row of rows) {
       if (this.entries.has(row.sessionID)) continue;
-      this.entries.set(row.sessionID, {
+      const entry: RetiredEntry = {
         kind: "retired",
         vibeSessionId: row.vibeSessionId,
         ...(row.workspaceTrust === undefined ? {} : { workspaceTrust: row.workspaceTrust }),
@@ -3153,9 +3284,14 @@ export class SessionRegistry {
         ...(row.pendingRevertCut === undefined
           ? {}
           : { pendingRevertCut: row.pendingRevertCut }),
-      });
+      };
+      this.entries.set(row.sessionID, entry);
       if (row.title !== undefined) this.titles.set(row.sessionID, row.title);
       if (row.claimedTitle !== undefined) this.claimedTitles.set(row.sessionID, row.claimedTitle);
+      this.persisted.set(row.sessionID, {
+        content: JSON.stringify(this.toRow(entry, row.sessionID)),
+        updatedAt: row.updatedAt ?? 0,
+      });
     }
     this.sweepAttachments();
   }
@@ -3189,12 +3325,13 @@ export class SessionRegistry {
     try {
       const loaded = this.store.load();
       if (loaded instanceof Promise) {
-        void loaded.then(run).catch(() => run([]));
+        void loaded.then(run).catch(() => undefined);
       } else {
         run(loaded);
       }
     } catch {
-      run([]);
+      // An unreadable store may reference payloads this process cannot see:
+      // skip rather than delete them. The next sweep retries.
     }
   }
 
@@ -3207,7 +3344,10 @@ export class SessionRegistry {
       void this.retire(sessionID);
     }, timeoutMs);
     entry.idleTimer.unref?.();
-    this.evictOverflow();
+    if (this.evictOverflow()) {
+      void this.persistAll().catch(() => undefined);
+      this.sweepAttachments();
+    }
   }
 
   private async retire(sessionID: string): Promise<void> {
@@ -3233,18 +3373,31 @@ export class SessionRegistry {
     await this.persistAll().catch(() => undefined);
   }
 
-  private evictOverflow(): void {
+  /**
+   * Drops the least recently saved retired entries beyond `maxEntries` and
+   * queues their removal for the next save. Unproven or queued sessions stay.
+   * Returns true when something was evicted.
+   */
+  private evictOverflow(): boolean {
     const max = this.deps.maxEntries ?? DEFAULT_MAX_ENTRIES;
-    if (this.entries.size <= max) return;
-    for (const [id, entry] of this.entries) {
-      if (this.entries.size <= max) break;
-      if (entry.kind === "retired" && entry.stale !== true && entry.inflight === undefined) {
-        this.entries.delete(id);
-        this.deletedIDs.add(id);
-      }
+    if (this.entries.size <= max) return false;
+    const victims = [...this.entries]
+      .filter(
+        ([id, entry]) =>
+          entry.kind === "retired" &&
+          entry.stale !== true &&
+          entry.inflight === undefined &&
+          !this.locks.has(id),
+      )
+      .map(([id]) => ({ id, updatedAt: this.persisted.get(id)?.updatedAt ?? 0 }))
+      .sort((a, b) => a.updatedAt - b.updatedAt)
+      .slice(0, this.entries.size - max);
+    for (const { id, updatedAt } of victims) {
+      this.entries.delete(id);
+      this.persisted.delete(id);
+      this.evicted.set(id, updatedAt);
     }
-    void this.persistAll().catch(() => undefined);
-    this.sweepAttachments();
+    return victims.length > 0;
   }
 
   private async disposeLive(entry: LiveEntry): Promise<void> {

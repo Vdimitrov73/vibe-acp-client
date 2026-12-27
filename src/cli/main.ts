@@ -83,6 +83,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     args: agentArgs,
     version,
     logger,
+    timeoutMs: config.startupTimeoutMs,
   });
   await logger.flush().catch(() => undefined);
   return result.exitCode;

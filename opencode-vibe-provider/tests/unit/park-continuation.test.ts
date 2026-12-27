@@ -1,10 +1,19 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PendingPermission } from "vibe-acp-client/vibe";
 import type { LanguageModelV3Prompt, LanguageModelV3StreamPart } from "@ai-sdk/provider";
+import { AttachmentStore, hashBytes } from "../../src/attachments.js";
 import type { BridgeResult } from "../../src/bridge.js";
 import { CWD_HEADER, VibeLanguageModel } from "../../src/language-model.js";
-import { SessionRegistry, type SessionRunInput } from "../../src/sessions.js";
+import {
+  SessionRegistry,
+  type SessionRegistryDeps,
+  type SessionRunInput,
+} from "../../src/sessions.js";
 import { createSemaphore } from "../../src/semaphore.js";
-import { MemorySessionStore } from "../../src/store.js";
+import { MemorySessionStore, type SessionStore } from "../../src/store.js";
 import { makeStubCreateAgent } from "../helpers/stub-agent.js";
 
 const registries: SessionRegistry[] = [];
@@ -67,6 +76,7 @@ function continuationPromptWithSteer(
 function makeRegistry(
   stub: ReturnType<typeof makeStubCreateAgent>,
   replies: Array<{ sessionID: string; rpcId: string; result: BridgeResult }>,
+  extra: Partial<SessionRegistryDeps> = {},
 ) {
   const registry = new SessionRegistry({
     createAgent: stub.createAgent,
@@ -77,6 +87,7 @@ function makeRegistry(
       servers: () => [],
       reply: (sessionID, rpcId, result) => replies.push({ sessionID, rpcId, result }),
     },
+    ...extra,
   });
   registries.push(registry);
   return registry;
@@ -111,10 +122,11 @@ async function parkFirst(
   stub: ReturnType<typeof makeStubCreateAgent>,
   registry: SessionRegistry,
   sessionID: string,
+  prompt: LanguageModelV3Prompt = [user("go")],
 ): Promise<string> {
   const parts: LanguageModelV3StreamPart[] = [];
   const first = registry.run(
-    runInput(sessionID, [user("go")], { onPart: (part) => parts.push(part) }),
+    runInput(sessionID, prompt, { onPart: (part) => parts.push(part) }),
   );
   await viWaitFor(() => expect(stub.calls.prompts).toHaveLength(1));
   registry.handleBridgeCall(sessionID, "r1", "subagent", { task: "x" });
@@ -330,5 +342,245 @@ describe("continueParked accounting (C2)", () => {
     ).toBe("steered");
     const afterRow = store.load().find((row) => row.sessionID === "ses-park-steer");
     expect(afterRow?.inflight?.lastText).toBe("steered");
+  });
+});
+
+/** A continuation with chosen user messages around the parked call and result. */
+function continuationOf(
+  parkId: string,
+  before: LanguageModelV3Prompt,
+  after: LanguageModelV3Prompt,
+): LanguageModelV3Prompt {
+  return [...before, ...continuationPrompt(parkId).slice(1), ...after];
+}
+
+describe("continueParked follow-ups (C3)", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function makeFollowRegistry(
+    stub: ReturnType<typeof makeStubCreateAgent>,
+    extra: { store?: SessionStore; attachments?: AttachmentStore } = {},
+  ) {
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      hostTools: ["subagent"],
+      bridge: { servers: () => [], reply: () => undefined },
+      ...extra,
+    });
+    registries.push(registry);
+    return registry;
+  }
+
+  it("delivers repeated yes/continue follow-ups instead of dropping them", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["after"], holdRunTask: true });
+    const registry = makeFollowRegistry(stub);
+    const parkId = await parkFirst(stub, registry, "ses-yes", [user("yes")]);
+
+    stub.calls.releaseRunTask?.();
+    await registry.run(
+      runInput(
+        "ses-yes",
+        continuationOf(parkId, [user("yes")], [user("yes"), user("continue")]),
+      ),
+    );
+
+    expect(stub.calls.prompts[1]).toBe("yes\n\ncontinue");
+    const entry = entryOf(registry, "ses-yes");
+    expect(entry?.["deliveredFingerprints"]).toHaveLength(3);
+    expect(entry?.["journal"]).toEqual([{ covers: 1 }, { covers: 2 }]);
+  });
+
+  it.each([
+    ["a repeated follow-up", [user("yes")], ["yes"]],
+    ["nothing new", [], []],
+  ] as const)("handles trimmed history under the park: %s", async (_name, after, sent) => {
+    const stub = makeStubCreateAgent({ chunks: ["after"], holdRunTask: true });
+    const registry = makeFollowRegistry(stub);
+    const parkId = await parkFirst(stub, registry, "ses-trim", [user("go"), user("yes")]);
+
+    stub.calls.releaseRunTask?.();
+    await registry.run(
+      runInput("ses-trim", continuationOf(parkId, [user("yes")], [...after])),
+    );
+
+    expect(stub.calls.prompts.slice(1)).toEqual(sent);
+  });
+
+  it.each([
+    ["success", undefined, undefined],
+    [
+      "a pre-admission refusal",
+      Object.assign(new Error("invalid params"), { code: -32602 }),
+      /invalid params/,
+    ],
+    ["an unknown failure", new Error("follow exploded"), /follow exploded/],
+    [
+      "allowance exhaustion, translated",
+      new Error("You are out of Vibe allowance"),
+      /allowance on this account is used up/,
+    ],
+  ] as const)("unsubscribes the follow-up handler after %s", async (_name, failure, expected) => {
+    const stub = makeStubCreateAgent({ chunks: ["after"], holdRunTaskTimes: 2 });
+    const registry = makeFollowRegistry(stub);
+    const parkId = await parkFirst(stub, registry, "ses-clean");
+    const live = entryOf(registry, "ses-clean") as { onEvent: { current: unknown } };
+
+    const continuation = registry.run(
+      runInput("ses-clean", continuationPromptWithSteer(parkId, "steered")),
+    );
+    continuation.catch(() => undefined);
+    stub.calls.releaseRunTask?.();
+    await viWaitFor(() => expect(stub.calls.prompts).toHaveLength(2));
+    if (failure === undefined) {
+      stub.calls.releaseRunTask?.();
+      await continuation;
+    } else {
+      stub.calls.rejectRunTask?.(failure);
+      await expect(continuation).rejects.toThrow(expected);
+    }
+
+    expect(live.onEvent.current).toBeNull();
+  });
+
+  it("unsubscribes the follow-up handler when aborted before dispatch", async () => {
+    const controller = new AbortController();
+    const rows = new MemorySessionStore();
+    const store: SessionStore = {
+      load: () => rows.load(),
+      save(changed, deleted, evicted) {
+        rows.save(changed, deleted, evicted);
+        if (changed.some((row) => row.inflight?.lastText === "steered")) {
+          controller.abort(new Error("caller cancelled"));
+        }
+      },
+    };
+    const stub = makeStubCreateAgent({ chunks: ["after"], holdRunTask: true });
+    const registry = makeFollowRegistry(stub, { store });
+    const parkId = await parkFirst(stub, registry, "ses-preabort-follow");
+    const live = entryOf(registry, "ses-preabort-follow") as { onEvent: { current: unknown } };
+
+    stub.calls.releaseRunTask?.();
+    await expect(
+      registry.run(
+        runInput("ses-preabort-follow", continuationPromptWithSteer(parkId, "steered"), {
+          signal: controller.signal,
+        }),
+      ),
+    ).rejects.toThrow(/caller cancelled/);
+
+    expect(stub.calls.prompts).toHaveLength(1);
+    expect(live.onEvent.current).toBeNull();
+  });
+
+  it("sends a follow-up's images and keeps image lists parallel to fingerprints", async () => {
+    const first = Buffer.from("png-first");
+    const steer = Buffer.from("png-steer");
+    const withImage = (text: string, bytes: Buffer): LanguageModelV3Prompt[number] => ({
+      role: "user",
+      content: [
+        { type: "text", text },
+        { type: "file", mediaType: "image/png", data: bytes.toString("base64") },
+      ],
+    });
+    const dir = mkdtempSync(join(tmpdir(), "vibe-park-img-"));
+    dirs.push(dir);
+    const store = new MemorySessionStore();
+    const stub = makeStubCreateAgent({ chunks: ["after"], image: true, holdRunTaskTimes: 2 });
+    const registry = makeFollowRegistry(stub, {
+      store,
+      attachments: new AttachmentStore(dir),
+    });
+    const parkId = await parkFirst(stub, registry, "ses-img", [withImage("go", first)]);
+
+    const continuation = registry.run(
+      runInput(
+        "ses-img",
+        continuationOf(parkId, [withImage("go", first)], [withImage("steered", steer)]),
+      ),
+    );
+    stub.calls.releaseRunTask?.();
+    await viWaitFor(() => expect(stub.calls.prompts).toHaveLength(2));
+    expect(store.load()[0]?.inflight?.imageRefs.map((ref) => ref.sha256)).toEqual([
+      hashBytes(steer),
+    ]);
+    stub.calls.releaseRunTask?.();
+    await continuation;
+
+    expect(stub.calls.promptBlocks[1]?.slice(1)).toEqual([
+      { type: "image", data: steer.toString("base64"), mimeType: "image/png" },
+    ]);
+    const saved = store.load()[0];
+    expect(saved?.deliveredFingerprints).toHaveLength(2);
+    expect(saved?.deliveredImages.map((refs) => refs.map((ref) => ref.sha256))).toEqual([
+      [hashBytes(first)],
+      [hashBytes(steer)],
+    ]);
+  });
+});
+
+describe("permission asks around a parked call", () => {
+  const ask = {
+    id: "perm-1",
+    sessionId: "sess-stub",
+    dangerous: false,
+    options: [],
+    toolCall: {
+      toolCallId: "t1",
+      name: "bash",
+      title: "ls",
+      kind: "execute",
+      rawInput: { command: "ls" },
+    },
+  } as unknown as PendingPermission;
+
+  async function parkedWithPermission(sessionID: string) {
+    const replies: Array<{ sessionID: string; rpcId: string; result: BridgeResult }> = [];
+    const assert = vi.fn(async () => undefined);
+    const stub = makeStubCreateAgent({ chunks: ["after"], holdRunTask: true });
+    const registry = makeRegistry(stub, replies, { permission: { permission: { assert } } });
+    const parkId = await parkFirst(stub, registry, sessionID);
+    const handler = stub.calls.options[0]?.permissionHandler;
+    if (handler === undefined) throw new Error("no permission handler");
+    return { replies, assert, stub, registry, parkId, handler };
+  }
+
+  it("reach the user while parked and in the resumed turn", async () => {
+    const { replies, assert, stub, registry, parkId, handler } =
+      await parkedWithPermission("ses-park-perm");
+    await expect(handler(ask)).resolves.toEqual({ kind: "allow_once" });
+
+    const continuation = registry.run(
+      runInput("ses-park-perm", continuationPrompt(parkId), { agentName: "build" }),
+    );
+    await viWaitFor(() => expect(replies).toHaveLength(1));
+    await expect(handler(ask)).resolves.toEqual({ kind: "allow_once" });
+    // Bound to the continuation request, not the one that parked.
+    expect(assert).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionID: "ses-park-perm",
+        agent: "build",
+        action: "shell",
+        resources: ["ls"],
+      }),
+    );
+    stub.calls.releaseRunTask?.();
+    await continuation;
+
+    // The turn settled: a late ask has no owner.
+    await expect(handler(ask)).resolves.toEqual({ kind: "deny" });
+  });
+
+  it("are denied once the park is abandoned", async () => {
+    const { assert, registry, parkId, handler } = await parkedWithPermission("ses-park-gone");
+
+    expect(registry.rejectParkByToolCallId(parkId, "refused")).toBe(true);
+
+    await expect(handler(ask)).resolves.toEqual({ kind: "deny" });
+    expect(assert).not.toHaveBeenCalled();
   });
 });

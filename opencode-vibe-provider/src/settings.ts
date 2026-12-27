@@ -7,9 +7,10 @@
  * `~/.config/opencode`). The file wins over plugin options for shared keys.
  * A small set of keys is file-only and is refused (with a warning naming the
  * file) when it appears in plugin options, because a cloned project's
- * `opencode.json` must not relax containment, spend money, enable the
- * host-tools bridge, or silently override the user's effort defaults:
- * `containment`, `allowPayg`, `thinking`, `thinkingByModel`, `hostTools`.
+ * `opencode.json` must not choose what gets executed, relax containment,
+ * spend money, enable the host-tools bridge, or silently override the user's
+ * effort defaults: `binary`, `args`, `bridgeBinary`, `containment`,
+ * `allowPayg`, `thinking`, `thinkingByModel`, `hostTools`.
  * Decoding never throws: an unreadable file,
  * an unknown key, or a value that does not fit its key is ignored with one
  * warning naming what was left out; the rest still applies.
@@ -28,9 +29,6 @@ export const DEFAULT_STARTUP_TIMEOUT_MS = 45_000;
 const MAX_SETTINGS_BYTES = 256 * 1024;
 
 const SHARED_KEYS = [
-  "binary",
-  "args",
-  "bridgeBinary",
   "prestart",
   "idleTimeout",
   "minVersion",
@@ -42,6 +40,9 @@ const SHARED_KEYS = [
   "elicitationTransport",
 ] as const;
 const FILE_ONLY_KEYS = [
+  "binary",
+  "args",
+  "bridgeBinary",
   "containment",
   "allowPayg",
   "thinking",
@@ -340,7 +341,7 @@ export function resolveOptions(
   const pick = <T,>(fromFile: T | undefined, fromPlugin: T | undefined): T | undefined =>
     fromFile !== undefined ? fromFile : fromPlugin;
 
-  const binary = pick(file.binary, plugin.binary);
+  const binary = file.binary;
   if (binary !== undefined && !isExistingAbsoluteFile(binary)) {
     warnings.push(`option "binary" (${binary}) is not an existing absolute file and is ignored`);
   }
@@ -348,7 +349,6 @@ export function resolveOptions(
   const pluginIdle =
     plugin.idleTimeout !== undefined ? plugin.idleTimeout : plugin.idleTimeoutMinutes;
   const idle = pick(fileIdle, pluginIdle) ?? DEFAULT_IDLE_TIMEOUT_MINUTES;
-  const bridgeBinary = pick(file.bridgeBinary, plugin.bridgeBinary);
   const prestart = pick(file.prestart, plugin.prestart) ?? DEFAULT_PRESTART;
   const hostTools = pick(file.hostTools, plugin.hostTools);
   const idleTimeoutMs =
@@ -356,8 +356,8 @@ export function resolveOptions(
   return {
     options: {
       ...(binary !== undefined && isExistingAbsoluteFile(binary) ? { binary } : {}),
-      ...pick(file.args, plugin.args) !== undefined ? { args: pick(file.args, plugin.args) } : {},
-      ...(bridgeBinary === undefined ? {} : { bridgeBinary }),
+      ...(file.args === undefined ? {} : { args: file.args }),
+      ...(file.bridgeBinary === undefined ? {} : { bridgeBinary: file.bridgeBinary }),
       prestart,
       idleTimeout: idle,
       idleTimeoutMs,

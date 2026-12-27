@@ -56,10 +56,11 @@ Symptoms: exit 1 with `--check failed: ...`, `ACP initialize timed out after
   JSON-RPC only.
 - Version mismatch: this client supports ACP v1 only. An agent answering v2 or
   another version is closed deliberately. Install a v1-compatible harness.
-- Handshake timeout: `--check` has a hard 45 s budget. The provider and facade
-  bound the full spawn plus `initialize` handshake with `startupTimeoutMs`
-  (default 45 s, configurable as a plugin option or `vibe-agent.json` key) and
-  kill the hung child process tree on expiry. Windows cold starts of
+- Handshake timeout: `--check` is bounded by `startupTimeoutMs` from the
+  client's `config.json` (default 45 s). The provider and facade bound the full
+  spawn plus `initialize` handshake with their own `startupTimeoutMs` (default
+  45 s, configurable as a plugin option or `vibe-agent.json` key) and kill the
+  hung child process tree on expiry. Windows cold starts of
   `vibe-acp.exe` can take 20-25 s, which is why the default is 45 s; if a
   loaded machine still exceeds it, retry or raise `startupTimeoutMs`, then
   check the agent's own logs.
@@ -290,7 +291,7 @@ from stdin.
   is explicit and executable from WSL.
 - The OpenCode provider plugin on Windows (`opencode-vibe-provider`):
   its `node_modules/vibe-acp-client` must be resolvable by Windows Node/Bun.
-  The provider depends on `vibe-acp-client@^0.5.8` from the npm registry, so a
+  The provider depends on `vibe-acp-client@^0.5.9` from the npm registry, so a
   clean `npm ci` installs a real package copy. If a tree predates that rule or
   was created from WSL with an old `file:..` link, Windows may log
   `failed to load plugin` / `Cannot find package 'vibe-acp-client'` and

@@ -118,6 +118,10 @@ export function parseArgv(
     projectDirInput = token;
   }
 
+  if (check && refreshCatalog) {
+    throw new UsageError("--check and --refresh-catalog cannot be combined; run them separately");
+  }
+
   const envExe = env[ENV_EXE]?.trim() ?? "";
   const exePathOverride = flagExe ?? (envExe.length > 0 ? envExe : null);
 
@@ -191,6 +195,7 @@ export function usageText(version: string): string {
     "                           session/new or session/prompt.",
     "  --refresh-catalog        Remove the provider's vibe-agent-catalog.json so",
     "                           the next activation rediscovers models immediately.",
+    "                           Cannot be combined with --check.",
     `  --vibe-acp <path>        vibe-acp executable to use (or set ${ENV_EXE}).`,
     "  -- <args...>             Append the remaining arguments to the agent argv",
     "                           (after the configured extraArgs); passed verbatim.",

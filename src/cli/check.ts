@@ -142,6 +142,8 @@ export async function runCheck(options: CheckOptions): Promise<CheckResult> {
       projectRoot: projectDir,
       logger,
       requestTimeoutMs: timeoutMs,
+      // Without this the client's own 45 s initialize cap wins over a longer budget.
+      startupTimeoutMs: timeoutMs,
       platform,
     });
     ledger = await withDeadline(client.start(), timeoutMs, "ACP initialize");

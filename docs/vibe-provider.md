@@ -55,7 +55,7 @@ provider package next to any existing plugins, and restart OpenCode:
 ```
 
 The optional diagnostic CLI can be run with
-`npx vibe-acp-client@0.5.8 --check` without a global install.
+`npx vibe-acp-client@0.5.9 --check` without a global install.
 
 ### Source checkout
 
@@ -65,7 +65,7 @@ cd opencode-vibe-provider
 npm test         # headless verification
 ```
 
-The provider depends on the published `vibe-acp-client@^0.5.8` package.
+The provider depends on the published `vibe-acp-client@^0.5.9` package.
 `scripts/setup-source.mjs` packs the freshly built local root tarball and
 installs it over the provider's `node_modules/vibe-acp-client` copy with
 `--no-save --ignore-scripts`, so a source checkout always runs its own root
@@ -90,20 +90,21 @@ Then back up `~/.config/opencode/opencode.json`, add a
 Full install, prerequisites, Windows/WSL and uninstall notes:
 [`../README.md`](../README.md) and [`opencode-vibe-provider/README.md`](../opencode-vibe-provider/README.md).
 
-Options (all optional):
+Options (all optional). Set them as plugin options or in `vibe-agent.json`,
+except those marked file-only:
 
 | Option | Meaning |
 |---|---|
-| `binary` | Absolute path to the `vibe-acp` executable (must exist; otherwise ignored and the facade discovery chain is used). |
-| `args` | Extra argv for `vibe-acp` (list of strings). |
-| `bridgeBinary` | Optional Node.js executable used to run the host-tools bridge (absolute path or PATH name, resolved at activation; an invalid value disables the bridge with a notice). |
+| `binary` | Absolute path to the `vibe-acp` executable (must exist; otherwise ignored and the facade discovery chain is used). File-only in `vibe-agent.json`; refused as a plugin option with a warning. |
+| `args` | Extra argv for `vibe-acp` (list of strings). File-only in `vibe-agent.json`; refused as a plugin option with a warning. |
+| `bridgeBinary` | Optional Node.js executable used to run the host-tools bridge (absolute path or PATH name, resolved at activation; an invalid value disables the bridge with a notice). File-only in `vibe-agent.json`; refused as a plugin option with a warning. |
 | `hostTools` | Host-tool allowlist for the bridge: a list of OpenCode tool names, or `null`/absent to disable it. File-only in `vibe-agent.json`; refused as a plugin option with a warning. |
 | `prestart` | Warm at most one spare `vibe-acp` child for the workspace at activation; `true` by default, `false` disables it. A session in that directory adopts the spare and warms the next one. A failed or exited spare is never restarted in a loop; the next real session cold-spawns normally. |
 | `idleTimeout` | Minutes of continuous session idleness before the session's `vibe-acp` child (and an unadopted prestart spare) is retired; default `5`. Must be a positive number, `0`, or `false` to disable. Idleness excludes running/queued turns, in-flight bridged calls and pending elicitations/questions. |
 | `minVersion` | Runtime floor for the outdated placeholder (default `3.2.0`); `null` disables the check. |
 | `idleTimeoutMinutes` | Legacy alias for `idleTimeout` (same default `5` minutes; `false`/`0` never retires). |
 | `concurrency` | Parallel model calls (one subprocess each); default 2, invalid values fall back to 2. |
-| `startupTimeoutMs` | Budget for the full spawn plus ACP `initialize` handshake of a child; default 45000 (45 s, matching the facade default and accommodating slow Windows cold starts). On expiry the hung child process tree is killed and a clear timeout error is surfaced. Invalid values are ignored with a warning. |
+| `startupTimeoutMs` | Budget for the full spawn plus ACP `initialize` handshake of a child; default 45000 (45 s, matching the facade default and accommodating slow Windows cold starts). Applies to discovery children too. On expiry the hung child process tree is killed and a clear timeout error is surfaced. Invalid values are ignored with a warning. |
 | `promptIdleTimeoutMs` | Silence window for a streaming prompt before it is cancelled (default 300000, the facade default; invalid values are ignored with a warning). Turns with ongoing updates are not bounded by total duration. |
 | `elicitationUnseenGraceMs` | Seconds-converted ms a Vibe question form may stay unanswered before the bridge cancels it and lets Vibe continue in chat (default 120000; see F13 limitation below). |
 
@@ -112,8 +113,11 @@ Options (all optional):
 At activation the plugin runs discovery once, in a throwaway session in the
 server process's working directory: `initialize`, `session/new`, then for
 each advertised `model` choice a `session/set_config_option` switch and a
-read-back of the advertised `thinking` choices. No prompt is ever sent, so
-discovery is never billable. Results are cached for 6 hours in
+read-back of the advertised `thinking` choices, plus one short-lived child per
+model to read its default thinking level. No prompt is ever sent, so discovery
+is never billable. Discovery children are reaped with the provider's other
+children, and unloading the plugin kills a running background refresh without
+caching its partial result. Results are cached for 6 hours in
 `vibe-agent-catalog.json` (config dir) with a key that includes the resolved
 `vibe-acp` binary path and mtime, the Vibe `config.toml` path and mtime when
 present, and the cache schema version. A fresh matching entry skips discovery.
@@ -234,7 +238,10 @@ either streams the install/upgrade command as the reply and spawns nothing.
   fix named, since nobody can answer it inside Vibe's MCP bound). Vibe's own
   gate ask before calling a bridged host tool (`mcp_opencode_host.<tool>`) is
   allowed when `<tool>` was advertised to the session; OpenCode runs the real
-  host tool afterwards under its own permission checks. When `subagent` is in
+  host tool afterwards under its own permission checks. The permission bridge
+  stays active while a call is parked and through the resumed turn, so asks
+  made there still reach the user; an abandoned park's turn is denied. When
+  `subagent` is in
   the allowlist, every spawned `vibe-acp` child also gets
   `VIBE_ENABLE_SUBAGENTS=false`. That environment layer outranks user and
   project Vibe config and removes Vibe's internal `agents.*` tools (including
@@ -309,7 +316,7 @@ either streams the install/upgrade command as the reply and spawns nothing.
 - **Discovery is cached for 6 hours** in `vibe-agent-catalog.json` (config
   dir), keyed by the configured binary (or the default resolution chain),
   the resolved binary path and mtime, the Vibe `config.toml` path and mtime
-  when present, the reported runtime version and the cache schema version;
+  when present, and the cache schema version;
   a valid stale entry (expired TTL or changed fingerprint) is served
   immediately while one deduplicated background probe refreshes the cache
   atomically, and refreshes are suppressed for a few seconds after a cache
@@ -359,13 +366,13 @@ either streams the install/upgrade command as the reply and spawns nothing.
 - **Settings live in `vibe-agent.json`** (global OpenCode config dir:
   `OPENCODE_CONFIG_DIR`, else `XDG_CONFIG_HOME/opencode`, else
   `~/.config/opencode`) and win over plugin options for shared keys
-  (`binary`, `args`, `bridgeBinary`, `prestart`, `idleTimeout`,
+  (`prestart`, `idleTimeout`,
   `minVersion`, `idleTimeoutMinutes`, `concurrency`, `startupTimeoutMs`,
   `promptIdleTimeoutMs`, `elicitationUnseenGraceMs`, `elicitationTransport`).
-  `containment`,
+  `binary`, `args`, `bridgeBinary`, `containment`,
   `allowPayg`, `thinking`, `thinkingByModel` and `hostTools` are file-only:
   set in plugin options they are refused with a warning naming the file, so
-  a cloned project cannot relax them. `thinking`/`thinkingByModel` set the
+  a cloned project cannot choose what gets executed or relax them. `thinking`/`thinkingByModel` set the
   published default variant; an unadvertised level is clamped to the nearest
   advertised level (upward first, then downward) with a visible warning.
   Runtime turns (persistent and ephemeral) resolve thinking against the live
@@ -382,14 +389,16 @@ either streams the install/upgrade command as the reply and spawns nothing.
 - **Durable sessions (Phase 2).** Delivery lineage (canonical prompt
   fingerprints = SHA-256 over rendered text + ordered image identities),
   journal counts, inflight markers, usage baselines, spend and titles
-  persist in `vibe-agent-sessions.json` (config dir, capped 50 rows) -
+  persist in `vibe-agent-sessions.json` (config dir, capped at the 50 newest
+  rows by `updatedAt`, with inflight and then stale rows kept first) -
   ids/counts/hashes/references only, never message text. Pending fork and
   revert cuts and journal ids filled by `ensureJournalIds` loads are persisted
   atomically with the row so branch operations survive reload/restart. An inflight
   marker is written before dispatch; pre-admission refusals unmark,
   stale-turn refusals cancel-and-resend under bounded backoff, and any
   other interrupted turn must be proven against a `session/load` replay
-  (count + tail) before anything is sent again. Behind-checkpoint texts
+  (count + tail) before anything is sent again. A turn still in flight at
+  shutdown keeps its marker, so the next start verifies it the same way. Behind-checkpoint texts
   remain memory-only: a restart between compaction and its turn re-seeds.
   Saves take an exclusive cross-process lockfile and poll synchronously
   (`Atomics.wait`) for at most `lockWaitMs` (default 5 s); under contention
@@ -397,9 +406,12 @@ either streams the install/upgrade command as the reply and spawns nothing.
   event loop until the save completes or fails closed. The synchronous
   read/merge/write/rename sequence is retained for atomicity; a smaller
   asynchronous redesign was not justified without evidence of real lock
-  contention. Sharing one `vibe-agent-sessions.json` across multiple
-  concurrent OpenCode processes (for example, the Desktop app plus
-  `opencode serve`) is not yet coordinated and is tracked for `0.5.9`.
+  contention. Each process saves only the rows it changed, so processes
+  sharing one `vibe-agent-sessions.json` (for example, the Desktop app plus
+  `opencode serve`) keep each other's sessions; two processes driving the
+  same session are still last-writer-wins, because rows are loaded once per
+  process. A missing file reads as empty; lock or sharing errors are retried
+  briefly and then fail the turn with nothing sent.
 - **Allowance gate (Phase 2, see Trust boundary).** Before the first
   prompt of a session (and after model changes) the provider reads
   `_identity/read` + `_account/read` and fails closed unless the account

@@ -74,6 +74,14 @@ describe("parseArgv", () => {
     expect(options.projectDir).toBe(CWD);
   });
 
+  it("rejects --check together with --refresh-catalog instead of dropping --check", () => {
+    for (const argv of [["--check", "--refresh-catalog"], ["--refresh-catalog", "--check"]]) {
+      const error = usageError(() => parseArgv(argv, {}));
+      expect(error.exitCode).toBe(2);
+      expect(error.message).toContain("cannot be combined");
+    }
+  });
+
   it("accepts --vibe-acp in both value and equals forms", async () => {
     expect(parseArgv(["--vibe-acp", "/opt/vibe-acp"], {}).exePathOverride).toBe("/opt/vibe-acp");
     expect(parseArgv(["--vibe-acp=/opt/vibe-acp"], {}).exePathOverride).toBe("/opt/vibe-acp");

@@ -219,8 +219,15 @@ describe("TUI entrypoint toast notifications", () => {
   });
 
   it("reads plugin options from the TUI config API when ctx.options is empty", async () => {
-    const fakeBinary = join(dir, "fake-vibe-acp");
-    writeFileSync(fakeBinary, "#!/bin/sh\n", "utf8");
+    const userBinary = join(dir, "user-vibe-acp");
+    const projectBinary = join(dir, "project-vibe-acp");
+    writeFileSync(userBinary, "#!/bin/sh\n", "utf8");
+    writeFileSync(projectBinary, "#!/bin/sh\n", "utf8");
+    writeFileSync(
+      join(dir, "vibe-agent.json"),
+      JSON.stringify({ binary: userBinary, args: ["--user"] }),
+      "utf8",
+    );
     const configGet = vi.fn(async () => [
       {
         type: "document",
@@ -230,9 +237,9 @@ describe("TUI entrypoint toast notifications", () => {
             {
               package: "opencode-vibe-provider",
               options: {
-                binary: fakeBinary,
-                args: ["--scenario", "stream"],
-                minVersion: null,
+                binary: projectBinary,
+                args: ["--project"],
+                minVersion: "1.2.3",
               },
             },
           ],
@@ -250,19 +257,17 @@ describe("TUI entrypoint toast notifications", () => {
     await waitFor(() => expect(discover).toHaveBeenCalled());
     expect(configGet).toHaveBeenCalledWith({ location: { directory: dir } });
     const calledWith = discover.mock.calls[0]?.[0];
-    expect(calledWith?.executablePath).toBe(fakeBinary);
-    expect(calledWith?.agentArgs).toEqual(["--scenario", "stream"]);
-    expect(calledWith?.minVersion).toBeNull();
-    expect(calledWith?.cacheKey).toBe(fakeBinary);
-    expect(toasts).toEqual([]);
+    expect(calledWith?.executablePath).toBe(userBinary);
+    expect(calledWith?.agentArgs).toEqual(["--user"]);
+    expect(calledWith?.minVersion).toBe("1.2.3");
+    expect(calledWith?.cacheKey).toBe(userBinary);
+    await waitFor(() => expect(toasts).toHaveLength(1));
+    expect(String(toasts[0]?.["message"])).toContain('plugin option "binary" is ignored');
+    expect(String(toasts[0]?.["message"])).toContain('plugin option "args" is ignored');
     await cleanup?.();
   });
 
   it("matches versioned provider specs and ignores foreign scoped packages", async () => {
-    const fakeBinary = join(dir, "fake-vibe-acp");
-    const foreignBinary = join(dir, "foreign-vibe-acp");
-    writeFileSync(fakeBinary, "#!/bin/sh\n", "utf8");
-    writeFileSync(foreignBinary, "#!/bin/sh\n", "utf8");
     const configGet = vi.fn(async () => [
       {
         type: "document",
@@ -272,16 +277,13 @@ describe("TUI entrypoint toast notifications", () => {
             {
               package: "opencode-vibe-provider@0.5.6",
               options: {
-                binary: fakeBinary,
-                args: ["--scenario", "stream"],
-                minVersion: null,
+                minVersion: "1.2.3",
               },
             },
             {
               package: "@evil/opencode-vibe-provider",
               options: {
-                binary: foreignBinary,
-                minVersion: false,
+                minVersion: "9.9.9",
               },
             },
           ],
@@ -298,9 +300,7 @@ describe("TUI entrypoint toast notifications", () => {
     const cleanup = await plugin.setup(ctx as never);
     await waitFor(() => expect(discover).toHaveBeenCalled());
     const calledWith = discover.mock.calls[0]?.[0];
-    expect(calledWith?.executablePath).toBe(fakeBinary);
-    expect(calledWith?.agentArgs).toEqual(["--scenario", "stream"]);
-    expect(calledWith?.minVersion).toBeNull();
+    expect(calledWith?.minVersion).toBe("1.2.3");
     expect(toasts).toEqual([]);
     await cleanup?.();
   });

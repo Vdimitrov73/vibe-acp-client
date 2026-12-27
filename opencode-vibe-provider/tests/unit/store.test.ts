@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { FileSessionStore, type SessionRow } from "../../src/store.js";
+import { FileSessionStore, MemorySessionStore, type SessionRow } from "../../src/store.js";
 
 const PROVIDER_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const DIST_STORE = join(PROVIDER_ROOT, "dist", "store.js");
@@ -388,6 +388,148 @@ describe("FileSessionStore bounds and validation", () => {
       ]),
     );
     expect(ids(new FileSessionStore(path).load())).toEqual(["ses-good"]);
+  });
+});
+
+const INFLIGHT = {
+  deliveredFingerprints: ["f"],
+  imageRefs: [],
+  messagesBefore: 0,
+  lastText: "go",
+  seed: false,
+};
+
+function stamped(
+  sessionID: string,
+  updatedAt: number,
+  extra: Partial<SessionRow> = {},
+): SessionRow {
+  return { ...row(sessionID), updatedAt, ...extra };
+}
+
+/** `count` rows, ses-00 oldest. */
+function numbered(count: number): SessionRow[] {
+  return Array.from({ length: count }, (_, i) =>
+    stamped(`ses-${String(i).padStart(2, "0")}`, 100 + i),
+  );
+}
+
+describe("session row retention (B3)", () => {
+  it.each([
+    ["file", () => new FileSessionStore(join(tempDir(), "sessions.json"))],
+    ["memory", () => new MemorySessionStore()],
+  ] as const)("keeps the 50 newest of 55 rows written one at a time (%s)", (_name, make) => {
+    const store = make();
+    for (const entry of numbered(55)) store.save([entry]);
+    expect(ids(store.load())).toEqual(ids(numbered(55).slice(5)));
+  });
+
+  it("ranks by updatedAt rather than write order", () => {
+    const store = new MemorySessionStore();
+    // Neither the first nor the last 50 written are the newest 50.
+    const rows = numbered(55);
+    store.save([...rows.slice(20), ...rows.slice(0, 20)]);
+    expect(ids(store.load())).toEqual(ids(rows.slice(5)));
+  });
+
+  it.each([
+    ["file", () => new FileSessionStore(join(tempDir(), "sessions.json"))],
+    ["memory", () => new MemorySessionStore()],
+  ] as const)("never drops an inflight or stale row, however old (%s)", (_name, make) => {
+    const store = make();
+    store.save([
+      stamped("ses-inflight", 1, { inflight: INFLIGHT }),
+      stamped("ses-stale", 2, { stale: true }),
+    ]);
+    store.save(numbered(60));
+    expect(ids(store.load())).toEqual(
+      ids([row("ses-inflight"), row("ses-stale"), ...numbered(60).slice(12)]),
+    );
+  });
+
+  it("evicts plain rows before an older inflight row at the byte ceiling", () => {
+    const path = join(tempDir(), "sessions.json");
+    const deliveredFingerprints = Array.from({ length: 400 }, () => "f".repeat(64));
+    new FileSessionStore(path).save([
+      stamped("ses-inflight", 1, { inflight: INFLIGHT, deliveredFingerprints }),
+      ...numbered(49).map((entry) => ({ ...entry, deliveredFingerprints })),
+    ]);
+    const loaded = ids(new FileSessionStore(path).load());
+    expect(loaded.length).toBeLessThan(50);
+    expect(loaded).toContain("ses-inflight");
+    expect(loaded).toContain("ses-48");
+    expect(loaded).not.toContain("ses-00");
+  });
+
+  it("an eviction spares rows a peer moved on or left unproven", () => {
+    const store = new MemorySessionStore();
+    store.save([
+      stamped("ses-same", 5),
+      stamped("ses-moved", 9),
+      stamped("ses-busy", 5, { inflight: INFLIGHT }),
+    ]);
+    store.save(
+      [],
+      [],
+      ["ses-same", "ses-moved", "ses-busy"].map((sessionID) => ({ sessionID, updatedAt: 5 })),
+    );
+    expect(ids(store.load())).toEqual(["ses-busy", "ses-moved"]);
+  });
+});
+
+describe("FileSessionStore unreadable store (B4)", () => {
+  const failure = (code: string): Error =>
+    Object.assign(new Error(`simulated ${code}`), { code });
+
+  it("retries transient read errors", () => {
+    const path = join(tempDir(), "sessions.json");
+    new FileSessionStore(path).save([row("ses-keep")]);
+    const failures = ["EBUSY", "EPERM", "EAGAIN"].map(failure);
+    let attempts = 0;
+    const store = new FileSessionStore(path, {}, {
+      readFile: (candidate) => {
+        attempts += 1;
+        const next = failures.shift();
+        if (next !== undefined) throw next;
+        return readFileSync(candidate, "utf8");
+      },
+    });
+
+    expect(ids(store.load())).toEqual(["ses-keep"]);
+    expect(attempts).toBe(4);
+  });
+
+  it("throws instead of reading empty, and writes nothing, when the error persists", () => {
+    const dir = tempDir();
+    const path = join(dir, "sessions.json");
+    new FileSessionStore(path).save([row("ses-keep")]);
+    const before = readFileSync(path, "utf8");
+    const store = new FileSessionStore(path, {}, {
+      readRetryWindowMs: 60,
+      readFile: () => {
+        throw failure("EBUSY");
+      },
+    });
+
+    expect(() => store.load()).toThrow(/simulated EBUSY/);
+    expect(() => store.save([row("ses-new")])).toThrow(/simulated EBUSY/);
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(leftovers(dir)).toEqual([]);
+  });
+
+  it("treats only a missing file as empty and fails other errors at once", () => {
+    const path = join(tempDir(), "sessions.json");
+    expect(new FileSessionStore(path).load()).toEqual([]);
+    let attempts = 0;
+    const store = new FileSessionStore(path, {}, {
+      readFile: () => {
+        attempts += 1;
+        throw failure("EIO");
+      },
+    });
+
+    expect(() => store.load()).toThrow(/simulated EIO/);
+    expect(attempts).toBe(1);
   });
 });
 

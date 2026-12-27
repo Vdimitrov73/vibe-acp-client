@@ -21,6 +21,7 @@ import { statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   createVibeAgent,
+  discoverExecutable,
   type VibeAgent,
   type VibeCoreOptions,
 } from "vibe-acp-client/vibe";
@@ -118,6 +119,12 @@ export interface DiscoveryDeps {
   readonly now?: () => number;
   /** Discovery diagnostics sink (probe failures); never throws. */
   readonly onWarning?: (message: string) => void;
+  /** Spawn + ACP initialize budget for every discovery child (facade default when absent). */
+  readonly startupTimeoutMs?: number;
+  /** Registers each discovery child for process-exit reaping; returns the untrack. */
+  readonly trackAgent?: (agent: VibeAgent) => () => void;
+  /** Aborted on plugin teardown: children are killed, nothing more spawns or is cached. */
+  readonly signal?: AbortSignal;
 }
 
 interface DiscoveryContext {
@@ -129,6 +136,78 @@ interface DiscoveryContext {
 }
 
 const backgroundRefreshes = new Map<string, Promise<void>>();
+
+/**
+ * Catalogue cache identity for the configured binary. The server and TUI
+ * entrypoints share one cache file, so both must derive its key from the same
+ * resolved executable or each would invalidate the other's row.
+ */
+export async function catalogCacheIdentity(
+  binary: string | undefined,
+): Promise<Pick<DiscoveryDeps, "cacheKey" | "resolvedExecutablePath">> {
+  let resolvedExecutablePath: string | undefined;
+  try {
+    const resolved = await discoverExecutable(binary);
+    if (resolved.found && resolved.executablePath !== null) {
+      resolvedExecutablePath = resolved.executablePath;
+    }
+  } catch {
+    // Discovery itself reports the not-installed placeholder.
+  }
+  return {
+    cacheKey: binary ?? "path-default",
+    ...(resolvedExecutablePath === undefined ? {} : { resolvedExecutablePath }),
+  };
+}
+
+interface DiscoveryChild {
+  readonly agent: VibeAgent;
+  /** Disposes the child and removes its reap registration. */
+  readonly release: () => Promise<void>;
+}
+
+/** Spawns one discovery child, reap-tracked for its whole life. */
+async function spawnDiscoveryAgent(
+  deps: DiscoveryDeps,
+  ctx: DiscoveryContext,
+): Promise<DiscoveryChild> {
+  deps.signal?.throwIfAborted();
+  const agent = await ctx.createAgent({
+    projectDir: deps.projectDir,
+    handlers: { fs: false, terminal: false },
+    ...(deps.executablePath === undefined ? {} : { executablePath: deps.executablePath }),
+    ...(deps.agentArgs === undefined ? {} : { args: [...deps.agentArgs] }),
+    ...(deps.env === undefined ? {} : { env: deps.env }),
+    ...(deps.startupTimeoutMs === undefined
+      ? {}
+      : { config: { startupTimeoutMs: deps.startupTimeoutMs } }),
+  });
+  const untrack = deps.trackAgent?.(agent);
+  const kill = (): void => {
+    try {
+      agent.processManager.killAllSync();
+    } catch {
+      // A throwing abort listener would crash the host.
+    }
+  };
+  deps.signal?.addEventListener("abort", kill, { once: true });
+  const release = async (): Promise<void> => {
+    deps.signal?.removeEventListener("abort", kill);
+    try {
+      await agent.dispose();
+    } catch {
+      // Discovery is best effort; the placeholder path covers a wedged child.
+    } finally {
+      untrack?.();
+    }
+  };
+  if (deps.signal?.aborted === true) {
+    // Teardown landed while the child was starting: it never gets used.
+    await release();
+    deps.signal.throwIfAborted();
+  }
+  return { agent, release };
+}
 
 function buildDiscoveryContext(deps: DiscoveryDeps): DiscoveryContext {
   const vibeHome = deps.homeDir ?? vibeHomeDir();
@@ -212,7 +291,7 @@ function scheduleBackgroundRefresh(deps: DiscoveryDeps, ctx: DiscoveryContext): 
       const result = await probeModels(deps, ctx, (error) => {
         failure = error instanceof Error ? error.message : String(error);
       });
-      if (result.kind === "placeholder") {
+      if (result.kind === "placeholder" && deps.signal?.aborted !== true) {
         warnBackgroundFailure(deps, failure ?? `discovery returned ${result.modelId}`);
       }
     })
@@ -230,20 +309,14 @@ async function probeModels(
   ctx: DiscoveryContext,
   onError?: (error: unknown) => void,
 ): Promise<Discovery> {
-  const createAgent = ctx.createAgent;
   const floor = ctx.floor;
   const now = ctx.now;
   const vibeHome = ctx.vibeHome;
   const cacheKey = ctx.cacheKey;
-  let agent: VibeAgent | null = null;
+  let child: DiscoveryChild | null = null;
   try {
-    agent = await createAgent({
-      projectDir: deps.projectDir,
-      handlers: { fs: false, terminal: false },
-      ...(deps.executablePath === undefined ? {} : { executablePath: deps.executablePath }),
-      ...(deps.agentArgs === undefined ? {} : { args: [...deps.agentArgs] }),
-      ...(deps.env === undefined ? {} : { env: deps.env }),
-    });
+    child = await spawnDiscoveryAgent(deps, ctx);
+    const agent = child.agent;
     if (floor !== null && !meetsFloor(agent.ledger.agentInfo.version, floor)) {
       return { kind: "placeholder", modelId: OUTDATED_MODEL, text: OUTDATED_TEXT };
     }
@@ -295,15 +368,10 @@ async function probeModels(
       levels: readonly string[],
     ): Promise<string | undefined> => {
       if (levels.length === 0) return undefined;
-      let probeAgent: VibeAgent | null = null;
+      let probe: DiscoveryChild | null = null;
       try {
-        probeAgent = await createAgent({
-          projectDir: deps.projectDir,
-          handlers: { fs: false, terminal: false },
-          ...(deps.executablePath === undefined ? {} : { executablePath: deps.executablePath }),
-          ...(deps.agentArgs === undefined ? {} : { args: [...deps.agentArgs] }),
-          ...(deps.env === undefined ? {} : { env: deps.env }),
-        });
+        probe = await spawnDiscoveryAgent(deps, ctx);
+        const probeAgent = probe.agent;
         const handle = await probeAgent.createSession();
         const pinnedAgentId = agentResetOptionId(handle.configOptions);
         if (pinnedAgentId !== null) {
@@ -315,12 +383,15 @@ async function probeModels(
         const shown = activeOptions?.find((option) => option.id === tid)?.value;
         return typeof shown === "string" && levels.includes(shown) ? shown : undefined;
       } catch (error) {
-        deps.onWarning?.(
-          `thinking default probe for ${modelId} failed (${error instanceof Error ? error.message : String(error)}); publishing its levels unprobed`,
-        );
+        // Teardown kills the child on purpose; only real failures are news.
+        if (deps.signal?.aborted !== true) {
+          deps.onWarning?.(
+            `thinking default probe for ${modelId} failed (${error instanceof Error ? error.message : String(error)}); publishing its levels unprobed`,
+          );
+        }
         return undefined;
       } finally {
-        await probeAgent?.dispose().catch(() => undefined);
+        await probe?.release();
       }
     };
 
@@ -381,6 +452,8 @@ async function probeModels(
     }
     const image = agent.ledger.raw.agentCapabilities?.promptCapabilities?.image === true;
     const version = agent.ledger.agentInfo.version;
+    // An aborted run may be partial: never let it replace the cached catalogue.
+    deps.signal?.throwIfAborted();
     if (deps.cachePath !== undefined) {
       writeCatalogCache(deps.cachePath, {
         v: CATALOG_CACHE_VERSION,
@@ -396,13 +469,7 @@ async function probeModels(
     onError?.(error);
     return { kind: "placeholder", modelId: NOT_INSTALLED_MODEL, text: NOT_INSTALLED_TEXT };
   } finally {
-    if (agent !== null) {
-      try {
-        await agent.dispose();
-      } catch {
-        // Discovery is best effort; the placeholder path covers a wedged child.
-      }
-    }
+    await child?.release();
   }
 }
 

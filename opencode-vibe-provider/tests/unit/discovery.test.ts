@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -121,6 +121,7 @@ describe("discoverModels", () => {
 
   it("collapses alias/name pairs to one model carrying catalogue context and vision", async () => {
     const stub = makeStubCreateAgent({
+      image: true,
       models: [
         "mistral-large-4",
         "mistral-large-4-0",
@@ -156,7 +157,7 @@ describe("discoverModels", () => {
 
     expect(discovery).toEqual({
       kind: "ok",
-      image: false,
+      image: true,
       version: "3.2.2",
       models: [
         {
@@ -518,5 +519,96 @@ describe("discoverModels", () => {
       kind: "ok",
       models: [{ id: "fake-model-a", thinking: [] }],
     });
+  });
+});
+
+describe("discovery children", () => {
+  const twoModels = {
+    models: ["fake-model-a", "fake-model-b"],
+    thinkingByModel: { "fake-model-a": ["low"], "fake-model-b": ["max"] },
+  };
+
+  it("get the startup budget and stay reap-tracked until disposed", async () => {
+    const stub = makeStubCreateAgent(twoModels);
+    let tracked = 0;
+    let live = 0;
+
+    await discoverModels({
+      createAgent: stub.createAgent,
+      projectDir: "/tmp/opencode-discovery",
+      startupTimeoutMs: 61_000,
+      trackAgent: () => {
+        tracked += 1;
+        live += 1;
+        return () => {
+          live -= 1;
+        };
+      },
+    });
+
+    expect(stub.calls.options.map((options) => options.config?.startupTimeoutMs)).toEqual([
+      61_000, 61_000, 61_000,
+    ]);
+    expect(tracked).toBe(3);
+    expect(live).toBe(0);
+  });
+
+  it("are killed on abort, which spawns nothing more and caches nothing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vibe-discovery-abort-"));
+    try {
+      const stub = makeStubCreateAgent(twoModels);
+      const abort = new AbortController();
+      const warnings: string[] = [];
+      let kills = 0;
+
+      const discovery = await discoverModels({
+        createAgent: async (options) => {
+          const agent = await stub.createAgent(options);
+          Object.assign(agent.processManager, {
+            killAllSync: () => {
+              kills += 1;
+              return 1;
+            },
+          });
+          return agent;
+        },
+        projectDir: dir,
+        cachePath: join(dir, "catalog.json"),
+        signal: abort.signal,
+        onWarning: (message) => warnings.push(message),
+        // Teardown lands while the first default probe is starting.
+        trackAgent: () => {
+          if (stub.calls.creates === 2) abort.abort();
+          return () => undefined;
+        },
+      });
+
+      expect(discovery.kind).toBe("placeholder");
+      expect(stub.calls.creates).toBe(2);
+      expect(stub.calls.disposed).toBe(2);
+      expect(kills).toBe(1);
+      expect(warnings).toEqual([]);
+      expect(existsSync(join(dir, "catalog.json"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("image capability advertisement", () => {
+  it.each([
+    [false, true, ["text"]],
+    [false, undefined, ["text"]],
+    [true, false, ["text"]],
+    [true, true, ["text", "image"]],
+    [true, undefined, ["text", "image"]],
+  ] as const)("runtime image=%s, model vision=%s gives %j", (image, vision, expected) => {
+    const catalog = buildCatalog({
+      kind: "ok",
+      image,
+      models: [{ id: "m", thinking: [], ...(vision === undefined ? {} : { vision }) }],
+    });
+
+    expect(catalog.models[0]?.capabilities.input).toEqual(expected);
   });
 });

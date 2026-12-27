@@ -15,6 +15,11 @@
  * deviation in the implementation roadmap (R11 notes), archived at tag
  * `archive/process-docs-pre-v0.2.0`.
  *
+ * Retention keeps the newest rows, active turns first. A store that exists
+ * but cannot be read fails the load instead of reading as empty. Callers save
+ * only the rows they changed, so peers' rows survive; two processes driving
+ * the same session are still last-writer-wins.
+ *
  * Limitation (reviewed 2026-12-15): saves hold an exclusive cross-process
  * lock and poll synchronously (Atomics.wait) up to lockWaitMs (default 5 s),
  * which blocks the provider event loop under contention. The synchronous
@@ -55,6 +60,8 @@ interface StoreTestHooks {
   readonly platform?: NodeJS.Platform;
   readonly writeLock?: (lockPath: string, contents: string) => void;
   readonly renameRetryWindowMs?: number;
+  readonly readFile?: (path: string) => string;
+  readonly readRetryWindowMs?: number;
 }
 
 const LOCK_WAIT_MS_DEFAULT = 5_000;
@@ -63,6 +70,7 @@ const LOCK_POLL_MS = 10;
 const RENAME_RETRY_WINDOW_MS = 2_500;
 const RENAME_RETRY_INITIAL_MS = 25;
 const RENAME_RETRY_MAX_MS = 250;
+const READ_RETRY_WINDOW_MS = 500;
 /** An unparseable lockfile (holder mid-create) is only stolen past this age. */
 const LOCK_UNPARSEABLE_GRACE_MS = 1_000;
 
@@ -264,20 +272,59 @@ export interface SessionRow {
   readonly pendingForkCut?: number;
   /** Revert cut (delivered-message count) to apply at the next turn (R16). */
   readonly pendingRevertCut?: number;
+  /** Epoch ms of the last saved change; absent (oldest) on older rows. */
+  readonly updatedAt?: number;
+}
+
+/** An overflow eviction: removes a stored row only if no peer moved it on. */
+export interface EvictedRow {
+  readonly sessionID: string;
+  /** `updatedAt` of the version the caller evicted. */
+  readonly updatedAt: number;
 }
 
 export interface SessionStore {
   load(): SessionRow[] | Promise<SessionRow[]>;
   /**
-   * Persists rows. `deletedSessionIDs` names rows this process removed
-   * since its last save: implementations merge against the current
-   * stored set (F3) so another process's rows survive this save, while
-   * tombstoned ids do not resurrect.
+   * Persists the rows this process changed. `deletedSessionIDs` names rows
+   * it removed since its last save: implementations merge against the
+   * current stored set (F3) so another process's rows survive this save,
+   * while tombstoned ids do not resurrect. `evicted` names overflow
+   * removals, which spare rows that are newer or still unproven.
    */
   save(
     rows: readonly SessionRow[],
     deletedSessionIDs?: readonly string[],
+    evicted?: readonly EvictedRow[],
   ): void | Promise<void>;
+}
+
+function stampOf(row: SessionRow): number {
+  return typeof row.updatedAt === "number" && Number.isFinite(row.updatedAt)
+    ? row.updatedAt
+    : 0;
+}
+
+/** Retention rank: an active turn outranks a refused session, then the rest. */
+function rankOf(row: SessionRow): number {
+  if (row.stale === true) return 1;
+  return row.inflight === undefined ? 0 : 2;
+}
+
+/** Next row to drop from an oldest-first list: lowest rank, then oldest. */
+function evictionIndex(rows: readonly SessionRow[]): number {
+  let index = 0;
+  for (let i = 1; i < rows.length; i += 1) {
+    if (rankOf(rows[i] as SessionRow) < rankOf(rows[index] as SessionRow)) index = i;
+  }
+  return index;
+}
+
+/** Orders rows oldest first (ties keep their order) and applies the row cap. */
+function retainRows(rows: readonly SessionRow[]): SessionRow[] {
+  const kept = [...rows].sort((a, b) => stampOf(a) - stampOf(b));
+  while (kept.length > MAX_SESSION_ROWS) kept.splice(evictionIndex(kept), 1);
+  return kept;
 }
 
 /** Merge rule shared by both stores: incoming wins per id, tombstones drop. */
@@ -285,13 +332,18 @@ function mergeRows(
   current: readonly SessionRow[],
   incoming: readonly SessionRow[],
   deleted: ReadonlySet<string>,
+  evicted: readonly EvictedRow[],
 ): SessionRow[] {
+  const evictedAt = new Map(evicted.map((item) => [item.sessionID, item.updatedAt]));
   const byId = new Map<string, SessionRow>();
   for (const row of current) {
-    if (!deleted.has(row.sessionID)) byId.set(row.sessionID, row);
+    if (deleted.has(row.sessionID)) continue;
+    const seen = evictedAt.get(row.sessionID);
+    if (seen !== undefined && stampOf(row) <= seen && rankOf(row) === 0) continue;
+    byId.set(row.sessionID, row);
   }
   for (const row of incoming) byId.set(row.sessionID, row);
-  return [...byId.values()].slice(0, MAX_SESSION_ROWS);
+  return retainRows([...byId.values()]);
 }
 
 /** Volatile store for tests and store-less registries. */
@@ -302,8 +354,12 @@ export class MemorySessionStore implements SessionStore {
     return [...this.rows];
   }
 
-  save(rows: readonly SessionRow[], deletedSessionIDs: readonly string[] = []): void {
-    this.rows = mergeRows(this.rows, rows, new Set(deletedSessionIDs));
+  save(
+    rows: readonly SessionRow[],
+    deletedSessionIDs: readonly string[] = [],
+    evicted: readonly EvictedRow[] = [],
+  ): void {
+    this.rows = mergeRows(this.rows, rows, new Set(deletedSessionIDs), evicted);
   }
 }
 
@@ -345,12 +401,12 @@ function isRow(value: unknown): value is SessionRow {
   );
 }
 
-/** Serializes rows under the store's byte ceiling by evicting oldest rows. */
+/** Serializes rows under the store's byte ceiling, evicting like the row cap. */
 function serializeBounded(rows: readonly SessionRow[]): string {
-  let kept = rows.slice(0, MAX_SESSION_ROWS);
+  const kept = retainRows(rows);
   let text = JSON.stringify(kept);
   while (kept.length > 0 && Buffer.byteLength(text, "utf8") > MAX_STORE_BYTES) {
-    kept = kept.slice(1);
+    kept.splice(evictionIndex(kept), 1);
     text = JSON.stringify(kept);
   }
   return text;
@@ -365,13 +421,8 @@ export class FileSessionStore implements SessionStore {
   ) {}
 
   load(): SessionRow[] {
-    let text: string;
-    try {
-      text = readFileSync(this.path, "utf8");
-    } catch {
-      return [];
-    }
-    if (text.length > MAX_STORE_BYTES) return [];
+    const text = this.readStoreText();
+    if (text === null || text.length > MAX_STORE_BYTES) return [];
     let parsed: unknown;
     try {
       parsed = JSON.parse(text) as unknown;
@@ -379,10 +430,37 @@ export class FileSessionStore implements SessionStore {
       return [];
     }
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isRow).slice(0, MAX_SESSION_ROWS);
+    return retainRows(parsed.filter(isRow));
   }
 
-  save(rows: readonly SessionRow[], deletedSessionIDs: readonly string[] = []): void {
+  /**
+   * `null` only when no store file exists. Lock and sharing errors are retried
+   * briefly, then thrown: an unreadable store must never pass for an empty one.
+   */
+  private readStoreText(): string | null {
+    const read = this.testHooks.readFile ?? ((path: string) => readFileSync(path, "utf8"));
+    const deadline =
+      Date.now() + (this.testHooks.readRetryWindowMs ?? READ_RETRY_WINDOW_MS);
+    let waitMs = RENAME_RETRY_INITIAL_MS;
+    for (;;) {
+      try {
+        return read(this.path);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") return null;
+        const transient = code === "EAGAIN" || isTransientWindowsFileError(error);
+        if (!transient || Date.now() >= deadline) throw error;
+        sleepSync(Math.min(waitMs, deadline - Date.now()));
+        waitMs = Math.min(waitMs * 2, RENAME_RETRY_MAX_MS);
+      }
+    }
+  }
+
+  save(
+    rows: readonly SessionRow[],
+    deletedSessionIDs: readonly string[] = [],
+    evicted: readonly EvictedRow[] = [],
+  ): void {
     // The whole read/merge/write/rename sequence runs under the lock
     // (N3): a unique tmp name alone cannot stop a peer process from
     // merge-reading our half-written tmp or overwriting rows it never
@@ -399,7 +477,7 @@ export class FileSessionStore implements SessionStore {
       this.testHooks.writeLock ?? writeLockFileExclusive,
     );
     try {
-      const merged = mergeRows(this.load(), rows, new Set(deletedSessionIDs));
+      const merged = mergeRows(this.load(), rows, new Set(deletedSessionIDs), evicted);
       const serialized = serializeBounded(merged);
       const tmp = `${this.path}.${process.pid}.${randomUUID()}.tmp`;
       try {

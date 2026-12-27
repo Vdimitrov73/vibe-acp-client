@@ -95,8 +95,6 @@ async function bootE2E(
         {
           package: PROVIDER_DIR,
           options: {
-            binary: process.execPath,
-            args: [FAKE_AGENT, "--scenario", "model", "--scenario", promptScenario],
             minVersion: null,
             elicitationUnseenGraceMs: graceMs,
             ...(transport === undefined ? {} : { elicitationTransport: transport }),
@@ -105,14 +103,17 @@ async function bootE2E(
       ],
     }),
   );
-  if (hostToolsQuestion) {
-    // hostTools is file-only: enable the bridged native question tool via
-    // the provider settings file in the workspace config dir.
-    writeFileSync(
-      join(workspace.config, "vibe-agent.json"),
-      JSON.stringify({ hostTools: ["question"] }),
-    );
-  }
+  // Executable overrides and hostTools are file-only: write them to the
+  // provider settings file in the workspace config dir. hostTools enables the
+  // bridged native question tool.
+  writeFileSync(
+    join(workspace.config, "vibe-agent.json"),
+    JSON.stringify({
+      binary: process.execPath,
+      args: [FAKE_AGENT, "--scenario", "model", "--scenario", promptScenario],
+      ...(hostToolsQuestion ? { hostTools: ["question"] } : {}),
+    }),
+  );
   const probeDir = join(workspace.project, ".opencode", "plugins", "probe");
   mkdirSync(probeDir, { recursive: true });
   writeFileSync(join(probeDir, "index.js"), probeSource());
@@ -312,6 +313,13 @@ describe("Vibe elicitation end-to-end on a real serve (fake agent)", () => {
       const workspace = createWorkspace("elicitation-e2e-tui-");
       workspaces.push(workspace);
       writeFileSync(
+        join(workspace.config, "vibe-agent.json"),
+        JSON.stringify({
+          binary: process.execPath,
+          args: [FAKE_AGENT, "--scenario", "model", "--scenario", "elicit"],
+        }),
+      );
+      writeFileSync(
         join(workspace.project, "opencode.json"),
         JSON.stringify({
           model: "vibe-agent/fake-model-a",
@@ -319,8 +327,6 @@ describe("Vibe elicitation end-to-end on a real serve (fake agent)", () => {
             {
               package: PROVIDER_DIR,
               options: {
-                binary: process.execPath,
-                args: [FAKE_AGENT, "--scenario", "model", "--scenario", "elicit"],
                 minVersion: null,
               },
             },

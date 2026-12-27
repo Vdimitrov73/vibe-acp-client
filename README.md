@@ -39,7 +39,7 @@ builds. See [docs/distribution.md](docs/distribution.md).
 ## Prerequisites
 
 - **Node.js >= 22.19.0** and npm (verified with Node 22.24.0 and npm 10.8.2;
-  the v0.5.8 root lockfile is generated with Node 24.15.0 and npm 12.0.2). One
+  the v0.5.9 root lockfile is generated with Node 24.15.0 and npm 12.0.2). One
   floor covers both packages: the provider's OpenCode v2 host SDK
   (`@opencode/plugin` -> `@opencode/util` -> `@effect/platform-node` -> `undici`
   8) declares it.
@@ -115,8 +115,8 @@ spawns and discovers its own `vibe-acp` from its own environment: a Vibe CLI
 installed in Windows is not automatically available to OpenCode running in WSL
 (and the reverse is also true). Install, authenticate and verify Vibe in the
 environment where OpenCode runs. On Windows use Windows paths; in WSL use Linux
-paths and a WSL-installed `vibe-acp` (or point the provider `binary` option at
-an executable that WSL can actually run).
+paths and a WSL-installed `vibe-acp` (or set `binary` in that environment's
+`vibe-agent.json` to an executable that WSL can actually run).
 
 ## Install
 
@@ -169,13 +169,13 @@ No repository clone or absolute path is required, and each OpenCode runtime
 resolves its own package installation. This npm configuration is verified on
 both Windows native and Linux/WSL without cloning the repository. The runtime
 must still be able to locate and execute its own `vibe-acp`; if discovery
-misses it, set `"binary"` in the plugin options to that environment's absolute
-`vibe-acp` path.
+misses it, set `"binary"` in `vibe-agent.json` (global OpenCode config
+directory) to that environment's absolute `vibe-acp` path.
 
 The diagnostic CLI is optional for npm users. Run it without a global install
 with `npx vibe-acp-client --check`, or install the `vibe-acp-client` CLI
 globally with `npm install -g vibe-acp-client` and run
-`vibe-acp-client --check`. Append `@0.5.8` to either command to pin this
+`vibe-acp-client --check`. Append `@0.5.9` to either command to pin this
 release.
 
 `vibe-agent/<alias>` models then appear in the model picker. If the harness is
@@ -192,14 +192,14 @@ and [docs/vibe-provider.md](docs/vibe-provider.md).
 Clone the release tag with Git. GitLab is the primary repository:
 
 ```sh
-git clone --branch v0.5.8 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
+git clone --branch v0.5.9 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
 GitHub is an alternative mirror:
 
 ```sh
-git clone --branch v0.5.8 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
+git clone --branch v0.5.9 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
@@ -216,7 +216,7 @@ npm run setup
    dependencies and compiles the shared facade and diagnostic CLI).
 2. Packs the freshly built root package into a temporary directory.
 3. `npm ci` in `opencode-vibe-provider/` (installs provider
-   dependencies, including the published `vibe-acp-client@^0.5.8` semver
+   dependencies, including the published `vibe-acp-client@^0.5.9` semver
    dependency from the npm registry).
 4. Installs the freshly packed local root tarball over the provider's
    `node_modules/vibe-acp-client` copy with
@@ -312,9 +312,9 @@ plugins without replacing them:
 
 Replace the placeholder path with the actual absolute checkout path for the
 OpenCode runtime you are configuring. Each runtime must be able to locate and
-execute its own `vibe-acp`; if discovery misses it, set `"binary"` in the plugin
-options to that environment's absolute `vibe-acp` path. Restart OpenCode after
-editing the config.
+execute its own `vibe-acp`; if discovery misses it, set `"binary"` in
+`vibe-agent.json` to that environment's absolute `vibe-acp` path. Restart
+OpenCode after editing the config.
 
 `vibe-agent/<alias>` models then appear in the model picker. If the harness is
 missing or below the supported floor, the plugin publishes a placeholder model
@@ -331,7 +331,7 @@ npx vibe-acp-client --check   # or: vibe-acp-client --check (global CLI)
 ```
 
 You can also install the diagnostic CLI globally with
-`npm install -g vibe-acp-client` (append `@0.5.8` to pin this release). From a
+`npm install -g vibe-acp-client` (append `@0.5.9` to pin this release). From a
 source checkout, run the diagnostic from the repository root:
 
 ```sh
@@ -438,15 +438,16 @@ a file-only, redacted `logs/app.log`):
 never inside `~/.vibe`). Logs are never written to stdout; Vibe keeps its own
 logs under `~/.vibe/logs`.
 
-Provider options (`binary`, `args`, `minVersion`, `idleTimeoutMinutes`,
+Provider options (`prestart`, `idleTimeout`, `minVersion`, `idleTimeoutMinutes`,
 `concurrency`, `startupTimeoutMs`, `promptIdleTimeoutMs`,
-`elicitationUnseenGraceMs`) are summarized in
+`elicitationUnseenGraceMs`, `elicitationTransport`) are summarized in
 [opencode-vibe-provider/README.md](opencode-vibe-provider/README.md). The
-security-sensitive settings (`containment`, `allowPayg`, `thinking`,
-`thinkingByModel`, `hostTools`) are file-only, in `vibe-agent.json` under the
-global OpenCode config directory, and are refused when passed as plugin
-options. The host-tools bridge is **off by default**; list individual host tools
-in `vibe-agent.json` to enable them for Vibe.
+executable and security-sensitive settings (`binary`, `args`, `bridgeBinary`,
+`containment`, `allowPayg`, `thinking`, `thinkingByModel`, `hostTools`) are
+file-only, in the user-global `vibe-agent.json` under the OpenCode config
+directory, and are refused when passed as plugin options. The host-tools bridge
+is **off by default**; list individual host tools in `vibe-agent.json` to enable
+them for Vibe.
 
 Thinking levels are resolved against each live session's advertised options,
 with upward-first clamping and visible warnings. A rejected write for the
@@ -552,9 +553,11 @@ vibe-acp-client [projectDir] [options]
   projectDir            Project directory (default: current directory).
   --check               Non-billable diagnostic: discover vibe-acp, complete
                         initialize, print protocol version, agent info and
-                        capabilities, then shut down.
+                        capabilities, then shut down. Bounded by the config
+                        `startupTimeoutMs` (default 45 s).
   --refresh-catalog     Remove the provider's vibe-agent-catalog.json so the
                         next activation rediscovers models immediately.
+                        Cannot be combined with --check.
   --vibe-acp <path>     Harness executable (or VIBE_ACP_CLIENT_VIBE_ACP).
   -- <args...>          Append the remaining argv to the agent, verbatim.
   -h, --help            Show help and exit.
@@ -569,8 +572,8 @@ Exit codes: `0` success or diagnostic ok; `1` runtime or diagnostic failure
 `3` not installed (a missing `vibe-acp` surfaced through the facade, or missing
 build output in the `bin/` launcher).
 
-There is no interactive mode: invoking the binary without `--check` is a usage
-error (exit `2`). Interactive Vibe sessions are the provider plugin's job.
+There is no interactive mode: invoking the binary without `--check` or
+`--refresh-catalog` is a usage error (exit `2`). Interactive Vibe sessions are the provider plugin's job.
 `node bin/vibe-acp-client.js --check` works as an alternative entry, and
 `npm link` / `npm i -g .` work after `npm run build` because the compiled entry
 keeps its shebang. The npm package exposes the single `vibe-acp-client` bin.

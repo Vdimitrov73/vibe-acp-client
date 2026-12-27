@@ -37,8 +37,8 @@ the OpenCode provider plugin. It is not an agent, a sandbox or a credential stor
   shutdown. Live handles are force-killed on the final guard. Uncaught
   exceptions use Node's default handling; startup and runtime errors are caught
   by the CLI / facade consumer and still run the stop sequence.
-- A startup timeout (45 s by default, 45 s in `--check`) still runs the ladder;
-  a timed-out spawn cannot leave a running child.
+- A startup timeout (`startupTimeoutMs`, 45 s by default, `--check` included)
+  still runs the ladder; a timed-out spawn cannot leave a running child.
 - After the child exits, pipe draining is bounded; a descendant holding a pipe
   open cannot hang the client.
 
@@ -172,7 +172,8 @@ routes through this client. They do not constrain the agent's own tools.
 `--check` discovers the executable, spawns it, performs the ACP `initialize`
 handshake, prints the negotiated version, agent info, capabilities and auth
 methods, then shuts down. It never sends `session/new`, never sends
-`session/prompt`, never authenticates, and is bounded by a 45 s timeout.
+`session/prompt`, never authenticates, and is bounded by the configured
+`startupTimeoutMs` (default 45 s).
 Integration tests assert the zero-prompt property from the fake agent's request
 log.
 
@@ -234,6 +235,11 @@ Never include API keys, tokens or the contents of `~/.vibe`.
 > the temp directory, no TCP), no shell-string execution and no credential
 > access. Operator documentation: `docs/vibe-provider.md`.
 
+- The settings that choose what gets executed (`binary`, `args`,
+  `bridgeBinary`) and the other security-sensitive ones (`containment`,
+  `allowPayg`, `thinking`, `thinkingByModel`, `hostTools`) are read only from
+  the user-global `vibe-agent.json`. Passed as plugin options, which a project
+  config can supply, they are refused with a warning.
 - F2 is unchanged and never weakened: Vibe local mode runs its own builtin
   tools (`file_system.read_file`, `file_system.edit`, `file_system.bash`,
   ...) inside the Vibe process under the OS permissions of the user. The ACP

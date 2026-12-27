@@ -1,11 +1,17 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
 import { AttachmentStore, hashBytes } from "../../src/attachments.js";
+import { fingerprintOf } from "../../src/prompt.js";
 import { SessionRegistry, type SessionRunInput } from "../../src/sessions.js";
-import { FileSessionStore } from "../../src/store.js";
+import {
+  FileSessionStore,
+  MemorySessionStore,
+  type SessionRow,
+  type SessionStore,
+} from "../../src/store.js";
 import { makeStubCreateAgent } from "../helpers/stub-agent.js";
 
 const dirs: string[] = [];
@@ -31,6 +37,159 @@ function input(
 function textPrompt(...texts: string[]): LanguageModelV3Prompt {
   return texts.map((text) => ({ role: "user" as const, content: [{ type: "text" as const, text }] }));
 }
+
+function savedRow(sessionID: string, extra: Partial<SessionRow> = {}): SessionRow {
+  return {
+    v: 1,
+    sessionID,
+    vibeSessionId: "sess-stub",
+    cwd: "/tmp/opencode-persist",
+    modelId: "fake-model-a",
+    thinking: null,
+    deliveredFingerprints: [],
+    deliveredImages: [],
+    messages: 0,
+    ...extra,
+  };
+}
+
+function registryOn(
+  store: SessionStore,
+  extra: { maxEntries?: number; onNotice?: (level: string, message: string) => void } = {},
+  stub = makeStubCreateAgent({ chunks: ["ok"] }),
+): SessionRegistry {
+  return new SessionRegistry({
+    createAgent: stub.createAgent,
+    idleTimeoutMs: 0,
+    prestart: false,
+    store,
+    ...extra,
+  });
+}
+
+describe("peer writers, eviction and load errors (B3/B4)", () => {
+  it("two registries sharing one file keep each other's newer rows", async () => {
+    const storePath = join(tempDir(), "sessions.json");
+    const regA = registryOn(new FileSessionStore(storePath));
+    const regB = registryOn(new FileSessionStore(storePath));
+    const messages = (): Record<string, number> =>
+      Object.fromEntries(
+        new FileSessionStore(storePath).load().map((r) => [r.sessionID, r.messages]),
+      );
+
+    await regA.run(input("ses-a", textPrompt("a1")));
+    await regB.run(input("ses-b", textPrompt("b1"))); // B now holds ses-a at 1
+    await regA.run(input("ses-a", textPrompt("a1", "a2")));
+    await regB.run(input("ses-b", textPrompt("b1", "b2")));
+    expect(messages()).toEqual({ "ses-a": 2, "ses-b": 2 });
+
+    await regB.disposeAll();
+    await regA.disposeAll();
+    expect(messages()).toEqual({ "ses-a": 2, "ses-b": 2 });
+  });
+
+  it("carries the overflow eviction in the same write as the new row", async () => {
+    const rows = new MemorySessionStore();
+    rows.save([savedRow("ses-old", { updatedAt: 1 }), savedRow("ses-kept", { updatedAt: 2 })]);
+    const writes: { rows: string[]; evicted: string[] }[] = [];
+    const registry = registryOn(
+      {
+        load: () => rows.load(),
+        save(changed, deleted, evicted = []) {
+          writes.push({
+            rows: changed.map((r) => r.sessionID),
+            evicted: evicted.map((e) => e.sessionID),
+          });
+          rows.save(changed, deleted, evicted);
+        },
+      },
+      { maxEntries: 2 },
+    );
+
+    await registry.run(input("ses-new", textPrompt("hi")));
+
+    expect(writes[0]).toEqual({ rows: ["ses-new"], evicted: ["ses-old"] });
+    expect(rows.load().map((r) => r.sessionID)).toEqual(["ses-kept", "ses-new"]);
+    await registry.disposeAll();
+  });
+
+  it("fails the turn on an unreadable store, writes nothing, and retries later", async () => {
+    const rows = new MemorySessionStore();
+    let unreadable = true;
+    let saves = 0;
+    const notices: string[] = [];
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const registry = registryOn(
+      {
+        load: () => {
+          if (unreadable) throw Object.assign(new Error("EBUSY: locked"), { code: "EBUSY" });
+          return rows.load();
+        },
+        save(changed, deleted, evicted) {
+          saves += 1;
+          rows.save(changed, deleted, evicted);
+        },
+      },
+      { onNotice: (_level, message) => notices.push(message) },
+      stub,
+    );
+
+    await expect(registry.run(input("ses-1", textPrompt("first")))).rejects.toThrow(
+      /session store could not be read .*nothing was sent/,
+    );
+    expect(stub.calls.creates).toBe(0);
+    expect(saves).toBe(0);
+    expect(notices).toHaveLength(1);
+
+    unreadable = false;
+    await registry.run(input("ses-1", textPrompt("first")));
+    expect(stub.calls.prompts).toHaveLength(1);
+    await registry.disposeAll();
+  });
+});
+
+describe("inflight proof needs non-empty text (D1)", () => {
+  const interrupted = (lastText: string): MemorySessionStore => {
+    const store = new MemorySessionStore();
+    store.save([
+      savedRow("ses-1", {
+        inflight: {
+          deliveredFingerprints: [fingerprintOf("fix the bug", [])],
+          imageRefs: [],
+          messagesBefore: 0,
+          lastText,
+          seed: true,
+        },
+      }),
+    ]);
+    return store;
+  };
+
+  it.each([
+    ["an empty lastText", "", "anything"],
+    ["both sides empty", "", ""],
+    ["an empty replayed message", "fix the bug", ""],
+  ])("refuses with %s", async (_name, lastText, replayed) => {
+    const stub = makeStubCreateAgent({ replayUserTexts: [replayed] });
+    const registry = registryOn(interrupted(lastText), {}, stub);
+
+    await expect(registry.run(input("ses-1", textPrompt("fix the bug")))).rejects.toThrow(
+      /could not be proven/,
+    );
+    expect(stub.calls.prompts).toEqual([]);
+    await registry.disposeAll();
+  });
+
+  it("still proves a delivery whose tail matches", async () => {
+    const stub = makeStubCreateAgent({ replayUserTexts: ["User: fix the bug"] });
+    const registry = registryOn(interrupted("fix the bug"), {}, stub);
+
+    await registry.run(input("ses-1", textPrompt("fix the bug", "next")));
+
+    expect(stub.calls.prompts).toEqual(["next"]);
+    await registry.disposeAll();
+  });
+});
 
 describe("durable session rows (R11)", () => {
   it("resumes incrementally after a full registry restart", async () => {
@@ -379,5 +538,104 @@ describe("image forwarding (R13)", () => {
     );
     expect(stub.calls.prompts).toEqual([]);
     await registry.disposeAll();
+  });
+});
+
+describe("shutdown during an active turn", () => {
+  const sessionID = "ses-mid";
+  const request = () => input(sessionID, textPrompt("deploy it"));
+  const storedRow = async (store: SessionStore) =>
+    (await store.load()).find((row) => row.sessionID === sessionID);
+
+  /** Disposes the registry while its first prompt is running. */
+  async function interruptedStore(): Promise<SessionStore> {
+    const store = new FileSessionStore(join(tempDir(), "sessions.json"));
+    const stub = makeStubCreateAgent({ chunks: ["ok"], holdRunTask: true });
+    const registry = registryOn(store, {}, stub);
+    const turn = registry.run(request());
+    await vi.waitFor(() => expect(stub.calls.prompts).toHaveLength(1));
+    await registry.disposeAll();
+    await turn.catch(() => undefined);
+    return store;
+  }
+
+  it("keeps the inflight marker on disk and refuses an unproven restart", async () => {
+    const store = await interruptedStore();
+    expect((await storedRow(store))?.inflight).toMatchObject({
+      lastText: "deploy it",
+      messagesBefore: 0,
+    });
+
+    const restarted = makeStubCreateAgent({ replayUserTexts: [] });
+    const next = registryOn(store, {}, restarted);
+    await expect(next.run(request())).rejects.toThrow(/could not be proven/);
+    expect(restarted.calls.prompts).toEqual([]);
+    await next.disposeAll();
+  });
+
+  it("does not resend a turn the replay proves was delivered", async () => {
+    const store = await interruptedStore();
+
+    const restarted = makeStubCreateAgent({ replayUserTexts: ["User: deploy it"] });
+    const next = registryOn(store, {}, restarted);
+    await next.run(request());
+    expect(restarted.calls.prompts).toEqual([]);
+    await next.disposeAll();
+  });
+
+  it("keeps the marker when the turn fails before the shutdown snapshot", async () => {
+    const store = new FileSessionStore(join(tempDir(), "sessions.json"));
+    const stub = makeStubCreateAgent({ holdRunTask: true });
+    const registry = registryOn(store, {}, stub);
+    const turn = registry.run(request());
+    await vi.waitFor(() => expect(stub.calls.prompts).toHaveLength(1));
+
+    // Hold disposeAll ahead of its snapshot while the turn fails.
+    let snapshot!: () => void;
+    (registry as unknown as { spareWarmPromise: Promise<void> }).spareWarmPromise =
+      new Promise<void>((resolveHold) => {
+        snapshot = resolveHold;
+      });
+    const shutdown = registry.disposeAll();
+    stub.calls.rejectRunTask?.(new Error("connection lost"));
+    await expect(turn).rejects.toThrow(/connection lost/);
+    snapshot();
+    await shutdown;
+
+    expect((await storedRow(store))?.inflight).toBeDefined();
+  });
+
+  it("dispatches nothing once shutdown has begun", async () => {
+    const store = new FileSessionStore(join(tempDir(), "sessions.json"));
+    const stub = makeStubCreateAgent();
+    let open!: () => void;
+    const gate = new Promise<void>((resolveGate) => {
+      open = resolveGate;
+    });
+    let reading = false;
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      store,
+      readIdentity: async () => {
+        reading = true;
+        await gate;
+        return { id: "acct" };
+      },
+      readAccount: async () => ({
+        status: "ready",
+        plan: { kind: "chat", title: "Pro" },
+        budget: { usagePercentage: 10, resetAt: "2099-01-01T00:00:00.000Z", paygEnabled: false },
+      }),
+    });
+    const turn = registry.run(request());
+    await vi.waitFor(() => expect(reading).toBe(true));
+    await registry.disposeAll();
+    open();
+
+    await expect(turn).rejects.toThrow(/disposed; nothing was sent/);
+    expect(stub.calls.prompts).toEqual([]);
+    expect((await storedRow(store))?.inflight).toBeUndefined();
   });
 });

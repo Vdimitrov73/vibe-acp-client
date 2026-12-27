@@ -1,11 +1,14 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { connect } from "node:net";
+import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   bridgeEndpoint,
   BRIDGE_MAX_FRAME_BYTES,
   BRIDGE_MAX_BUFFERED_BYTES,
+  ENDPOINT_TTL_MS,
   HostBridge,
+  sweepStaleEndpoints,
   type BridgeHandlers,
 } from "../../src/bridge.js";
 
@@ -14,14 +17,16 @@ const delay = (ms: number): Promise<void> =>
 
 describe("bridgeEndpoint", () => {
   it("uses a named pipe on Windows and bounds unix paths to sun_path", () => {
-    expect(bridgeEndpoint("win32", "C:\\Temp", "abc").path).toBe(
-      "\\\\.\\pipe\\vibe-agent-bridge-abc",
-    );
-    const short = bridgeEndpoint("linux", "/tmp", "abc123");
-    expect(short.path).toBe("/tmp/vibe-agent-bridge-abc123.sock");
+    expect(bridgeEndpoint("win32", "C:\\Temp", "abc")).toEqual({
+      kind: "pipe",
+      path: "\\\\.\\pipe\\vibe-agent-bridge-abc",
+    });
+    expect(bridgeEndpoint("linux", "/var/tmp/", "abc123")).toEqual({
+      kind: "socket",
+      directoryPrefix: "/var/tmp/vibe-agent-abc123-",
+    });
     const deep = bridgeEndpoint("darwin", "/very/deep/" + "x".repeat(120), "abc123");
-    expect(deep.path).toBe("/tmp/vibe-agent-abc123/s.sock");
-    expect(deep.directory).toBe("/tmp/vibe-agent-abc123");
+    expect(deep).toEqual({ kind: "socket", directoryPrefix: "/tmp/vibe-agent-abc123-" });
   });
 });
 
@@ -172,11 +177,15 @@ describe("HostBridge handshake", () => {
       { binary: "node", script: "/nonexistent/bridge.mjs", name: "dupe01", onDisabled: (m) => disabled.push(m) },
       handlers,
     );
+    await first.start();
+    // Windows refuses a second listener on one pipe name. POSIX gives each
+    // instance its own directory, so make creating that directory fail.
+    if (process.platform !== "win32") vi.stubEnv("TMPDIR", "/nonexistent-vibe-tmp");
     const second = new HostBridge(
       { binary: "node", script: "/nonexistent/bridge.mjs", name: "dupe01", onDisabled: (m) => disabled.push(m) },
       handlers,
     );
-    await first.start();
+    vi.unstubAllEnvs();
     try {
       await second.start();
       expect(disabled).toHaveLength(1);
@@ -516,6 +525,180 @@ describe("HostBridge duplicate bindings", () => {
       await vi.waitFor(() => expect(closes).toEqual(["ses-dup", "ses-dup"]));
     } finally {
       await bridge.stop();
+    }
+  });
+});
+
+function helloFrame(bridge: HostBridge, session: string, token = bridge.tokenFor(session)): string {
+  return JSON.stringify({ kind: "hello", token, session });
+}
+
+describe("HostBridge token check", () => {
+  it("rejects an equal-length multi-byte token without throwing", async () => {
+    const errors: string[] = [];
+    const { handlers, hellos } = recorder();
+    const bridge = new HostBridge(
+      {
+        binary: "node",
+        script: "/nonexistent/bridge.mjs",
+        name: "utf80001",
+        onFrameError: (m) => errors.push(m),
+      },
+      handlers,
+    );
+    const presents = (token: string): boolean =>
+      (bridge as unknown as { presents(presented: string, sessionID: string): boolean }).presents(
+        token,
+        "ses-1",
+      );
+    const expected = bridge.tokenFor("ses-1");
+    const wide = [
+      "\u00e9".repeat(expected.length),
+      `${expected.slice(0, -1)}\u00e9`,
+    ];
+    for (const token of wide) {
+      expect(token.length).toBe(expected.length);
+      expect(presents(token)).toBe(false);
+    }
+    expect(presents(expected)).toBe(true);
+
+    await bridge.start();
+    try {
+      const client = await connectBridge(bridge);
+      client.write(helloFrame(bridge, "ses-1", wide[0]));
+      await client.closed;
+      expect(hellos).toEqual([]);
+      expect(errors).toEqual([]); // An ordinary refusal, not a handler error.
+    } finally {
+      await bridge.stop();
+    }
+  });
+});
+
+describe("HostBridge bad frames", () => {
+  it.each([
+    ["truncated JSON", "bad00001", '{"kind":"hello","token":"SECRET-TOKEN",'],
+    ["a JSON null", "bad00002", "null"],
+    ["a JSON array", "bad00003", "[1]"],
+  ])("drops only the sending connection on %s", async (_label, name, frame) => {
+    const errors: string[] = [];
+    const { handlers, hellos } = recorder();
+    const bridge = new HostBridge(
+      {
+        binary: "node",
+        script: "/nonexistent/bridge.mjs",
+        name,
+        onFrameError: (m) => errors.push(m),
+      },
+      handlers,
+    );
+    await bridge.start();
+    try {
+      const bad = await connectBridge(bridge);
+      bad.write(frame);
+      await bad.closed;
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain("dropped a connection");
+      expect(errors[0]).not.toContain("SECRET-TOKEN");
+
+      const good = await connectBridge(bridge);
+      good.write(helloFrame(bridge, "ses-after"));
+      await vi.waitFor(() => expect(hellos).toEqual(["ses-after"]));
+      good.close();
+    } finally {
+      await bridge.stop();
+    }
+  });
+
+  it("survives a throwing handler and logger, reports close once and accepts a reconnect", async () => {
+    const errors: string[] = [];
+    const { handlers, hellos, closes } = recorder();
+    const bridge = new HostBridge(
+      {
+        binary: "node",
+        script: "/nonexistent/bridge.mjs",
+        name: "throw001",
+        onFrameError: (m) => {
+          errors.push(m);
+          throw new Error("logger down");
+        },
+      },
+      {
+        ...handlers,
+        onCall: () => {
+          throw new Error("SECRET-INPUT");
+        },
+      },
+    );
+    await bridge.start();
+    try {
+      const client = await connectBridge(bridge);
+      client.write(helloFrame(bridge, "ses-throw"));
+      await vi.waitFor(() => expect(hellos).toEqual(["ses-throw"]));
+      client.write(JSON.stringify({ kind: "call", rpcId: "1", tool: "subagent", input: {} }));
+      await client.closed;
+      await vi.waitFor(() => expect(closes).toEqual(["ses-throw"]));
+      expect(errors).toEqual(["host-tools bridge dropped a connection (Error)"]);
+
+      const again = await connectBridge(bridge);
+      again.write(helloFrame(bridge, "ses-throw"));
+      await vi.waitFor(() => expect(hellos).toHaveLength(2));
+      again.close();
+    } finally {
+      await bridge.stop();
+    }
+  });
+});
+
+describe("HostBridge POSIX socket directory", () => {
+  const posix = it.skipIf(process.platform === "win32");
+  const options = (name: string) => ({
+    binary: "node",
+    script: "/nonexistent/bridge.mjs",
+    name,
+  });
+
+  posix("creates a private 0700 directory per instance and removes it on stop", async () => {
+    const { handlers } = recorder();
+    const first = new HostBridge(options("0123456789abcdef"), handlers);
+    const second = new HostBridge(options("0123456789abcdef"), handlers);
+    await first.start();
+    await second.start();
+    const firstDir = dirname(first.path);
+    const secondDir = dirname(second.path);
+    try {
+      expect(firstDir).not.toBe(secondDir);
+      expect(statSync(firstDir).mode & 0o777).toBe(0o700);
+      expect(statSync(secondDir).mode & 0o777).toBe(0o700);
+      expect(statSync(first.path).isSocket()).toBe(true);
+      await first.stop();
+      expect(existsSync(firstDir)).toBe(false);
+      expect(existsSync(secondDir)).toBe(true);
+    } finally {
+      await first.stop();
+      await second.stop();
+    }
+    expect(existsSync(secondDir)).toBe(false);
+  });
+
+  posix("sweeps stale directories of both name shapes and keeps a live one", async () => {
+    const root = mkdtempSync("/tmp/vbt-");
+    const current = mkdtempSync(join(root, "vibe-agent-0123456789abcdef-"));
+    const legacy = join(root, "vibe-agent-fedcba9876543210");
+    mkdirSync(legacy);
+    const { handlers } = recorder();
+    vi.stubEnv("TMPDIR", root);
+    const live = new HostBridge(options("00112233445566aa"), handlers);
+    vi.unstubAllEnvs();
+    try {
+      await live.start();
+      await sweepStaleEndpoints(root, Date.now() + 2 * ENDPOINT_TTL_MS);
+      expect(existsSync(current)).toBe(false);
+      expect(existsSync(legacy)).toBe(false);
+      expect(existsSync(live.path)).toBe(true);
+    } finally {
+      await live.stop();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });
