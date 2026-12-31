@@ -55,7 +55,7 @@ provider package next to any existing plugins, and restart OpenCode:
 ```
 
 The optional diagnostic CLI can be run with
-`npx vibe-acp-client@0.5.10 --check` without a global install.
+`npx vibe-acp-client@0.5.11 --check` without a global install.
 
 ### Source checkout
 
@@ -65,7 +65,7 @@ cd opencode-vibe-provider
 npm test         # headless verification
 ```
 
-The provider depends on the published `vibe-acp-client@^0.5.10` package.
+The provider depends on the published `vibe-acp-client@^0.5.11` package.
 `scripts/setup-source.mjs` packs the freshly built local root tarball and
 installs it over the provider's `node_modules/vibe-acp-client` copy with
 `--no-save --ignore-scripts`, so a source checkout always runs its own root
@@ -113,11 +113,15 @@ except those marked file-only:
 At activation the plugin runs discovery once, in a throwaway session in the
 server process's working directory: `initialize`, `session/new`, then for
 each advertised `model` choice a `session/set_config_option` switch and a
-read-back of the advertised `thinking` choices, plus one short-lived child per
-model to read its default thinking level. No prompt is ever sent, so discovery
-is never billable. Discovery children are reaped with the provider's other
-children, and unloading the plugin kills a running background refresh without
-caching its partial result. Results are cached for 6 hours in
+read-back of the advertised `thinking` choices and the model's default level.
+One `vibe-acp` child serves every model, because its cold start dominates
+discovery time. If that session does not confirm a model switch, or displays no
+usable default for the model, that one model is read again in a fresh
+short-lived child; if that yields no default either, its levels are published
+without one. No prompt is ever sent, so discovery is never billable. Discovery
+children are reaped with the provider's other children, and unloading the
+plugin kills a running background refresh without caching its partial result.
+Results are cached for 6 hours in
 `vibe-agent-catalog.json` (config dir) with a key that includes the resolved
 `vibe-acp` binary path and mtime, the Vibe `config.toml` path and mtime when
 present, and the cache schema version. A fresh matching entry skips discovery.
@@ -434,10 +438,12 @@ either streams the install/upgrade command as the reply and spawns nothing.
   2.6.6).
   When no registered service matches this process (e.g. a plain
   `opencode serve` without `--service`), the bridge falls back to the
-  plugin `ctx.session.form` surface, whose events are untagged: forms
-  then render only on client open/hydration, and the bridge cancels a
-  form that stays unanswered for 120 s (`elicitationUnseenGraceMs`),
-  resolving as cancelled so Vibe restates the question in chat.
+  plugin `ctx.session.form` surface. Before OpenCode 2.7.0 its events are
+  untagged, so forms there render only on client open/hydration; from
+  2.7.0 on they are tagged and render live (checked on 2.6.6, 2.6.7 and
+  2.7.0). On every version the bridge cancels a form on this surface that
+  stays unanswered for 120 s (`elicitationUnseenGraceMs`), resolving as
+  cancelled so Vibe restates the question in chat.
   `elicitationTransport: "loopback" | "plugin"` selects the surface
   explicitly (default: loopback with plugin fallback).
 

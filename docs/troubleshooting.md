@@ -143,9 +143,10 @@ and usage updates reset the window, so long streaming turns are unbounded.
 
 Symptom: the turn shows a running `ui.ask_user_question` tool call, the
 chat text says the agent needs your answer, but no question form/dock
-appears in the GUI/TUI. This is the F13 upstream gap (OpenCode 2.5.1 and
-2.6.6):
-forms created through the plugin API are broadcast without the location
+appears in the GUI/TUI. This is the F13 upstream gap, present before
+OpenCode 2.7.0 (checked on 2.5.1, 2.6.6 and 2.6.7); upgrading OpenCode to
+2.7.0 or later fixes the live rendering. On older versions, forms created
+through the plugin API are broadcast without the location
 tag location-scoped clients subscribe to, so they don't pop up live
 (they render when you reopen/refresh the session; answers submitted
 then still resolve the elicitation if inside the grace window).
@@ -156,9 +157,10 @@ then still resolve the elicitation if inside the grace window).
   chat. Answer there instead of waiting for a form.
 - Workaround: reopening the session inside the grace window renders the
   pending form (list hydration) and answering there resolves it normally.
-- Live rendering needs a *registered* service (`opencode serve --service`,
-  the embedded TUI backend, or the desktop-managed service): the bridge
-  discovers it loopback+PID-verified and its forms pop up live. A plain
+- Before 2.7.0, live rendering needs a *registered* service
+  (`opencode serve --service`, the embedded TUI backend, or the
+  desktop-managed service): the bridge discovers it
+  loopback+PID-verified and its forms pop up live. A plain
   `opencode serve` never registers, so the bridge falls back to the
   plugin surface above. Force either path with `elicitationTransport`.
 - Native OpenCode `question` tool prompts are unaffected (created with
@@ -212,6 +214,21 @@ provider activation rediscovers and rewrites it. You can also start OpenCode
 with `VIBE_REFRESH_CATALOG=1` to bypass and rewrite the cache on that
 activation. Placeholder results (runtime missing or outdated) are never
 cached. If the provider itself never loads, see the next section.
+
+### `No plugins were active ... after 5s`
+
+OpenCode 2.7.0 and later print this from `opencode models` (exit 1) when no
+plugin finishes loading within 5 seconds. Earlier versions printed a list
+without the `vibe-agent` models instead. It is expected once when there is no
+catalogue cache yet (first run, or after `--refresh-catalog`): activation waits
+for one `vibe-acp` cold start plus discovery, typically 10-20 seconds, longer on
+a loaded machine. Discovery continues in the OpenCode service, so wait and run
+the command again.
+
+If it keeps returning, check whether `opencode models` later lists
+`vibe-agent/vibe-outdated` or `vibe-agent/vibe-not-installed`. Those results are
+never cached, so every activation repeats the wait until Vibe is upgraded or
+installed.
 
 ## Upgrading opencode-vibe-provider
 
@@ -291,7 +308,7 @@ from stdin.
   is explicit and executable from WSL.
 - The OpenCode provider plugin on Windows (`opencode-vibe-provider`):
   its `node_modules/vibe-acp-client` must be resolvable by Windows Node/Bun.
-  The provider depends on `vibe-acp-client@^0.5.10` from the npm registry, so a
+  The provider depends on `vibe-acp-client@^0.5.11` from the npm registry, so a
   clean `npm ci` installs a real package copy. If a tree predates that rule or
   was created from WSL with an old `file:..` link, Windows may log
   `failed to load plugin` / `Cannot find package 'vibe-acp-client'` and

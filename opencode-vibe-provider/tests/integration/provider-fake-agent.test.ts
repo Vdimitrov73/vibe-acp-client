@@ -87,6 +87,47 @@ describe("vibe provider against the fake agent", () => {
     ).toEqual(["fake-model-a", "fake-model-b"]);
   });
 
+  it.each([
+    { name: "one child when every switch confirms", extra: [], children: 1 },
+    { name: "one child under a pinned agent (F10)", extra: ["agent-pinned"], children: 1 },
+    {
+      name: "one extra child for the model whose switch is not confirmed",
+      extra: ["first-switch-only"],
+      children: 2,
+    },
+  ])("reads each model's default thinking level: $name", async ({ extra, children }) => {
+    const before = await fakeAgentProcesses();
+    const dir = project();
+    const eventsPath = join(dir, ".events.jsonl");
+    const warnings: string[] = [];
+    const discovery = await discoverModels({
+      projectDir: dir,
+      executablePath: process.execPath,
+      agentArgs: [
+        FAKE_AGENT,
+        ...["model", "thinking-defaults", ...extra].flatMap((name) => ["--scenario", name]),
+      ],
+      env: { FAKE_AGENT_EVENTS: eventsPath },
+      minVersion: null,
+      homeDir: dir,
+      onWarning: (message) => warnings.push(message),
+    });
+
+    expect(discovery).toMatchObject({
+      kind: "ok",
+      models: [
+        { id: "fake-model-a", thinking: ["low", "high"], confirmedThinking: "low" },
+        { id: "fake-model-b", thinking: ["low", "high"], confirmedThinking: "high" },
+      ],
+    });
+    expect(warnings).toEqual([]);
+    const events = readJsonl(eventsPath);
+    const count = (name: string) => events.filter((event) => event["event"] === name).length;
+    expect(count("child_start")).toBe(children);
+    expect(count("session_prompt")).toBe(0);
+    expect(await fakeAgentProcesses()).toBeLessThanOrEqual(before);
+  });
+
   it("serves a streamed generation on the selected model and reaps the child", async () => {
     const before = await fakeAgentProcesses();
     const model = new VibeLanguageModel("fake-model-b", {

@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   authHeaders,
+  binaryVersion,
   createWorkspace,
   OPENCODE_BIN,
   ptyText,
@@ -57,10 +58,11 @@ const hasPty = process.platform !== "win32";
 
 function probeSource(): string {
   return [
-    'import { appendFileSync } from "node:fs";',
+    'import { appendFileSync, existsSync } from "node:fs";',
     'import { Plugin } from "@opencode/plugin";',
     "const logPath = process.env.PROBE_LOG;",
     "const createdDelayMs = Number(process.env.PROBE_FORM_DELAY_MS ?? '0');",
+    "const triggerPath = process.env.PROBE_FORM_TRIGGER;",
     "function log(record) { try { appendFileSync(logPath, JSON.stringify(record) + '\\n'); } catch {} }",
     "export default Plugin.define({",
     '  id: "form-probe",',
@@ -76,6 +78,7 @@ function probeSource(): string {
     "      const session = await ctx.session.create({ title: 'form-probe-session' });",
     "      log({ ev: 'session_created', id: session.id });",
     "      if (createdDelayMs > 0) await new Promise((r) => setTimeout(r, createdDelayMs));",
+    "      while (triggerPath && !existsSync(triggerPath)) await new Promise((r) => setTimeout(r, 100));",
     "      const info = await ctx.session.form.create({",
     "        sessionID: session.id,",
     "        title: 'Probe question?',",
@@ -177,6 +180,15 @@ async function waitForRecord(
   return found!;
 }
 
+/**
+ * Whether the TUI has opened the session with this title. Reads the terminal
+ * window title, which is written whole: OpenCode animates the title in its
+ * tab bar a few cells at a time, so a screen-text match on it is flaky.
+ */
+function openedSession(ptyPath: string, title: string): boolean {
+  return existsSync(ptyPath) && readFileSync(ptyPath, "utf8").includes(`\u001b]0;OC | ${title}\u0007`);
+}
+
 async function discoverFormPaths(url: string): Promise<string[]> {
   for (const candidate of ["/api/openapi.json", "/openapi.json", "/api/docs/openapi.json"]) {
     try {
@@ -259,17 +271,21 @@ describe("native session.form on a real opencode serve", () => {
   );
 
   (hasBinary && hasPty ? it : it.skip)(
-    "documents the upstream live-push gap: a plugin-created form is broadcast (unscoped) but not rendered live by the attached TUI",
+    "a plugin-created form renders live in the attached TUI from OpenCode 2.7.0 on, and not before (F13)",
     async () => {
       const workspace = createWorkspace("form-visibility-tui-");
       workspaces.push(workspace);
-      // F13 (OpenCode 2.5.1): forms created via the plugin API publish
+      // F13: before OpenCode 2.7.0, forms created via the plugin API publish
       // form.created WITHOUT the location envelope tag that HTTP-created
       // forms carry, so location-scoped GUI/TUI subscribers never receive
       // them live (they render on open via list hydration - next test).
-      // The provider's mitigation is the unseen-grace cancel in forms.ts;
-      // this test pins the upstream behavior so its fix is noticed.
-      const { serve, probeLog } = await bootServe(workspace, 12_000);
+      // 2.7.0 tags the event and the TUI renders the form (2.6.6 and 2.6.7
+      // checked without, 2.7.0 with). Any v2 host is supported, so both
+      // sides stay pinned; the older one is why forms.ts has a grace cancel.
+      const [major = 0, minor = 0] = binaryVersion().split(".").map(Number);
+      const rendersLive = major > 2 || (major === 2 && minor >= 7);
+      const trigger = join(workspace.root, "create-form");
+      const { serve, probeLog } = await bootServe(workspace, 0, { PROBE_FORM_TRIGGER: trigger });
 
       const session = await waitForRecord(
         probeLog,
@@ -281,23 +297,31 @@ describe("native session.form on a real opencode serve", () => {
         ptyPath,
         timeoutSeconds: 45,
       });
-      await waitForRecord(
-        probeLog,
-        (record) => record.ev === "form_created",
-        "probe creating the form while the TUI is attached",
+      // Create the form only once the TUI has opened the session and had time
+      // to finish its initial form list, so hydration cannot explain a render.
+      await waitFor(
+        () => openedSession(ptyPath, "form-probe-session"),
+        30_000,
+        "TUI opening the session before the form exists",
       );
-      // Unscoped plugin subscription DOES receive the broadcast.
-      await waitForRecord(
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      expect(ptyText(ptyPath)).not.toContain("Which format?");
+      writeFileSync(trigger, "");
+      // Unscoped plugin subscription receives the broadcast on every version.
+      const broadcast = await waitForRecord(
         probeLog,
         (record) =>
           record.ev === "form_event" &&
           JSON.stringify(record.event).includes("form.created"),
         "plugin subscription observing form.created",
       );
+      const event = broadcast.event as { readonly location?: { readonly directory?: string } };
+      expect(event.location?.directory).toBe(rendersLive ? workspace.project : undefined);
       const result = await run;
       expect(result.code).toBeDefined();
       const text = ptyText(ptyPath);
-      expect(text).not.toContain("Which format?");
+      if (rendersLive) expect(text, text.slice(-4_000)).toContain("Which format?");
+      else expect(text).not.toContain("Which format?");
     },
     240_000,
   );
@@ -571,11 +595,14 @@ describe("native session.form on a real opencode serve", () => {
         await waitFor(
           () => {
             checkSpawn(tuiB.error);
-            return ptyText(ptyB).includes("other-session");
+            return openedSession(ptyB, "other-session");
           },
           60_000,
-          "TUI rendering the other session",
+          "TUI opening the other session",
         );
+        // The window title can precede the first full draw; let it settle so
+        // the absence check below looks at a drawn session.
+        await new Promise((resolve) => setTimeout(resolve, 3_000));
         expect(ptyText(ptyB)).not.toContain("Which format?");
       } finally {
         await stopTui(tuiB.child);

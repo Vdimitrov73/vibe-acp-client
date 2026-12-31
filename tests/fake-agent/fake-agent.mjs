@@ -131,6 +131,8 @@ const MODIFIER_SCENARIOS = new Set([
   "thinking",
   "thinking-reject",
   "slow-thinking",
+  "thinking-defaults",
+  "first-switch-only",
 ]);
 
 // `model` scenario: session/new advertises a selectable `model` config option
@@ -140,9 +142,14 @@ const MODEL_VALUES = ["fake-model-a", "fake-model-b"];
 const MODEL_DEFAULT = MODEL_VALUES[0];
 const THINKING_VALUES = ["low", "high"];
 const THINKING_DEFAULT = "high";
+// `thinking-defaults`: like vibe-acp 3.2.10, every model choice names its
+// levels in `_meta.thinking_levels` and the snapshot displays the selected
+// model's own default, whatever thinking level was written.
+const THINKING_DEFAULT_BY_MODEL = { "fake-model-a": "low", "fake-model-b": "high" };
 
 function hasThinkingScenario() {
   return (
+    hasScenario("thinking-defaults") ||
     hasScenario("thinking") ||
     hasScenario("thinking-reject") ||
     hasScenario("slow-thinking")
@@ -164,6 +171,11 @@ function thinkingConfigOption(current = THINKING_DEFAULT) {
   };
 }
 
+/** Level a snapshot showing `model` displays for this session. */
+function displayedThinking(session, model) {
+  return hasScenario("thinking-defaults") ? THINKING_DEFAULT_BY_MODEL[model] : session?.thinking;
+}
+
 function modelConfigOption(current) {
   return {
     id: "model",
@@ -173,6 +185,9 @@ function modelConfigOption(current) {
     options: MODEL_VALUES.map((value) => ({
       value,
       name: value === "fake-model-a" ? "Fake Model A" : "Fake Model B",
+      ...(hasScenario("thinking-defaults")
+        ? { _meta: { thinking_levels: THINKING_VALUES } }
+        : {}),
     })),
   };
 }
@@ -217,7 +232,7 @@ function configOptionsFor(session) {
   const shown = isAgentPinned(session) ? MODEL_DEFAULT : session.model;
   const options = [modelConfigOption(shown)];
   if (hasThinkingScenario()) {
-    options.push(thinkingConfigOption(session?.thinking));
+    options.push(thinkingConfigOption(displayedThinking(session, shown)));
   }
   if (hasScenario("agent-pinned")) {
     options.push(agentConfigOption(session.agent ?? AGENT_PINNED_NAME));
@@ -1570,6 +1585,12 @@ handleRequest(methods.agent.session.setConfigOption, async (ctx) => {
     // Incorrect acknowledgement: report the old model forever, never apply.
     return { configOptions: [modelConfigOption(previous)] };
   }
+  // first-switch-only: a session honours its first model write and answers
+  // every later write to another model with that first model, unapplied.
+  if (hasScenario("first-switch-only")) {
+    session.firstSwitch ??= value;
+    if (value !== session.firstSwitch) return { configOptions: configOptionsFor(session) };
+  }
   session.model = value;
   persistState();
   scheduleConfigEcho(ctx, sessionId, session, configId, value);
@@ -1584,7 +1605,7 @@ handleRequest(methods.agent.session.setConfigOption, async (ctx) => {
       : value;
   return { configOptions: [
     modelConfigOption(shown),
-    ...(hasThinkingScenario() ? [thinkingConfigOption(session.thinking)] : []),
+    ...(hasThinkingScenario() ? [thinkingConfigOption(displayedThinking(session, shown))] : []),
     ...(hasScenario("agent-pinned") ? [agentConfigOption(session.agent ?? AGENT_PINNED_NAME)] : []),
     ...(hasScenario("mode-drift") ? [modeConfigOption(session.mode ?? "default")] : []),
   ] };

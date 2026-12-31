@@ -2,7 +2,9 @@
  * Model discovery: one throwaway vibe-acp session (initialize + session/new,
  * never a prompt) whose advertised `model` config choices become OpenCode
  * models. For each alias the session is switched to that model and its
- * advertised `thinking` choices are read back as variants. Choices that are
+ * advertised `thinking` choices and default level are read back. One child
+ * serves every model; only a model whose switch or default that session
+ * cannot confirm costs a fresh child of its own. Choices that are
  * the same model under canonical name and alias collapse to one published
  * model carrying the catalogue/admin context and vision metadata
  * (limits.ts). Failures degrade
@@ -354,20 +356,41 @@ async function probeModels(
       }
     }
 
-    // Default-level probe (F11, supersedes the D4 clamp probe): on a FRESH
-    // throwaway session per model, select the model and read the
-    // thinking level the snapshot DISPLAYS - the model's catalog
-    // default. The snapshot never moves on thinking writes (they
-    // persist per-model to shared config, which is what generation
-    // runs at), so the snapshot cannot confirm or refute a level; it
-    // only reliably names the default. All advertised levels are
-    // therefore published unfiltered, and this probe picks which one
-    // is the default variant.
+    // Default thinking level (F11, supersedes the D4 clamp probe): select
+    // the model and read the level the snapshot DISPLAYS - the model's
+    // catalog default. The snapshot never moves on thinking writes (they
+    // persist per-model to shared config, which is what generation runs
+    // at), so the snapshot cannot confirm or refute a level; it only
+    // reliably names the default. All advertised levels are therefore
+    // published unfiltered, and this only picks the default variant.
+    //
+    // The discovery session answers for every model: vibe-acp cold starts
+    // dominate discovery, and later switches in one session do confirm
+    // once a pinned agent is reset (F10). setModel throws unless the
+    // response names the requested model, so a level is never read off
+    // another model's snapshot.
+    const defaultThinking = async (
+      modelId: string,
+      levels: readonly string[],
+      selected: boolean,
+    ): Promise<string | undefined> => {
+      if (levels.length === 0) return undefined;
+      try {
+        if (!selected) await agent.setModel(modelId);
+        const shown = displayedThinking(agent, levels);
+        if (shown !== undefined) return shown;
+      } catch {
+        // Not confirmed on this session: a fresh one decides.
+      }
+      return probeDefaultThinking(modelId, levels);
+    };
+
+    // Fallback for a model the discovery session could not answer for: the
+    // same read as the first switch of a fresh child's session.
     const probeDefaultThinking = async (
       modelId: string,
       levels: readonly string[],
     ): Promise<string | undefined> => {
-      if (levels.length === 0) return undefined;
       let probe: DiscoveryChild | null = null;
       try {
         probe = await spawnDiscoveryAgent(deps, ctx);
@@ -378,10 +401,7 @@ async function probeModels(
           await probeAgent.setConfigOption(pinnedAgentId, "default");
         }
         await probeAgent.setModel(modelId);
-        const activeOptions = probeAgent.session.active?.configOptions;
-        const tid = thinkingOptionId(activeOptions);
-        const shown = activeOptions?.find((option) => option.id === tid)?.value;
-        return typeof shown === "string" && levels.includes(shown) ? shown : undefined;
+        return displayedThinking(probeAgent, levels);
       } catch (error) {
         // Teardown kills the child on purpose; only real failures are news.
         if (deps.signal?.aborted !== true) {
@@ -404,7 +424,7 @@ async function probeModels(
       const ordered = [preferred, ...group.ids.filter((id) => id !== preferred)];
       const metaLevels = levelsById.get(preferred);
       if (metaLevels !== undefined) {
-        const confirmed = await probeDefaultThinking(preferred, metaLevels);
+        const confirmed = await defaultThinking(preferred, metaLevels, false);
         models.push({
           id: preferred,
           thinking: [...metaLevels],
@@ -416,11 +436,11 @@ async function probeModels(
         continue;
       }
       const thinking = new Set<string>();
-      let switched = false;
+      let selectedId: string | null = null;
       for (const id of ordered) {
         try {
           await agent.setModel(id);
-          switched = true;
+          selectedId = id;
         } catch {
           // An id the runtime will not switch to cannot serve calls; try the
           // group's other id (usually the same model under its other name).
@@ -435,9 +455,9 @@ async function probeModels(
         }
         break;
       }
-      if (!switched) continue;
+      if (selectedId === null) continue;
       const levels = [...thinking];
-      const confirmed = await probeDefaultThinking(preferred, levels);
+      const confirmed = await defaultThinking(preferred, levels, selectedId === preferred);
       models.push({
         id: preferred,
         thinking: levels,
@@ -471,6 +491,14 @@ async function probeModels(
   } finally {
     await child?.release();
   }
+}
+
+/** Thinking level the active session's snapshot displays, when it is one of `levels`. */
+function displayedThinking(agent: VibeAgent, levels: readonly string[]): string | undefined {
+  const options = agent.session.active?.configOptions;
+  const id = thinkingOptionId(options);
+  const shown = options?.find((option) => option.id === id)?.value;
+  return typeof shown === "string" && levels.includes(shown) ? shown : undefined;
 }
 
 function mtimeOf(path: string): number | undefined {
