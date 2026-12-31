@@ -128,6 +128,33 @@ misses it, set `"binary"` in `vibe-agent.json` (global OpenCode config
 directory) to that environment's absolute `vibe-acp` path. No command in this
 repository writes your OpenCode configuration.
 
+## Update the npm package
+
+OpenCode stays on the version it first installed until you update it. The commands
+are the same in PowerShell, WSL, Linux and macOS. Windows and WSL have separate
+installs, so run them in each environment:
+
+```sh
+npm view opencode-vibe-provider version
+opencode models
+opencode plugin list
+opencode plugin update opencode-vibe-provider
+opencode plugin list
+```
+
+- `opencode models` loads the plugin. On a freshly started service, the update
+  otherwise fails with `Plugin is not configured`. If it prints
+  `No plugins were active`, wait until `opencode plugin list` shows the plugin.
+- The update can take several minutes on Windows. Let it finish.
+- The last `opencode plugin list` can lag. If it still shows the old version, run
+  it again after a few seconds.
+- No restart is needed: the running service loads the new version. Update while
+  no Vibe turn is running, because the reload closes live `vibe-acp` sessions.
+
+Automatic updates and what to do when an update fails:
+[`README.md`](https://github.com/Vdimitrov73/vibe-acp-client/blob/main/README.md#upgrading-opencode-vibe-provider)
+and [`docs/troubleshooting.md`](https://github.com/Vdimitrov73/vibe-acp-client/blob/main/docs/troubleshooting.md#upgrading-opencode-vibe-provider).
+
 ## Developer / Source Installation
 
 Clone the `v0.5.11` tag. GitLab is the primary repository:
@@ -315,10 +342,8 @@ are never cached.
 To rebuild the cache immediately, remove it with
 `npx vibe-acp-client --refresh-catalog`, or start OpenCode with
 `VIBE_REFRESH_CATALOG=1` to force the next activation to bypass the cache and
-await a fresh synchronous discovery. For an unpinned npm plugin install, clearing a stale cached plugin
-copy when upgrading is described under "Upgrading opencode-vibe-provider" in
-[`README.md`](https://github.com/Vdimitrov73/vibe-acp-client/blob/main/README.md) and
-[`docs/troubleshooting.md`](https://github.com/Vdimitrov73/vibe-acp-client/blob/main/docs/troubleshooting.md).
+await a fresh synchronous discovery. This does not change the installed plugin
+version; for that, see [Update the npm package](#update-the-npm-package).
 
 ## Turn diagnostics
 

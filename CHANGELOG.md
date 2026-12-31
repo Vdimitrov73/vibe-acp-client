@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Documentation
+
+- Updating the provider now uses `opencode plugin update`, which needs no restart,
+  instead of deleting OpenCode's plugin cache. The npm README has its own update
+  section, and troubleshooting covers `Plugin is not configured`, restarting a
+  service that systemd runs, and the corrected path for checking cached versions.
+
 ## [0.5.11] - 2026-12-31
 
 ### Changed

@@ -361,43 +361,36 @@ Reply with OK and name the current directory.
 
 ## Upgrading opencode-vibe-provider
 
-An unpinned `"package": "opencode-vibe-provider"` entry resolves `@latest` at
-activation, and OpenCode caches the resolved plugin under
-`~/.cache/opencode/npm/opencode-vibe-provider*` (`$env:USERPROFILE\.cache\opencode\npm`
-on Windows). A running OpenCode may keep serving the cached copy after a new
-release is published until that cache entry is cleared.
-
-Check the cached plugin version:
+With `"package": "opencode-vibe-provider"` in the configuration, OpenCode stays on
+the version it first installed until you update it. The commands are the same in
+PowerShell, WSL, Linux and macOS. Windows and WSL have separate installs, so run
+them in each environment:
 
 ```sh
-# WSL / Linux / macOS
-ls -d ~/.cache/opencode/npm/opencode-vibe-provider*
-grep -H '"version"' ~/.cache/opencode/npm/opencode-vibe-provider*/package.json
+npm view opencode-vibe-provider version
+opencode models
+opencode plugin list
+opencode plugin update opencode-vibe-provider
+opencode plugin list
 ```
 
-```powershell
-# Windows PowerShell
-Get-ChildItem "$env:USERPROFILE\.cache\opencode\npm" -Filter "opencode-vibe-provider*" |
-  ForEach-Object { Get-Content (Join-Path $_.FullName "package.json") | Select-String '"version"' }
-```
+- `opencode models` loads the plugin. On a freshly started service, the update
+  otherwise fails with `Plugin is not configured`. If it prints
+  `No plugins were active`, wait until `opencode plugin list` shows the plugin.
+- The update can take several minutes on Windows. Let it finish.
+- The last `opencode plugin list` can lag. If it still shows the old version, run
+  it again after a few seconds.
+- No restart is needed: the running service loads the new version. Update while
+  no Vibe turn is running, because the reload closes live `vibe-acp` sessions.
 
-Clear the cached `opencode-vibe-provider@latest` entry (or every cached
-`opencode-vibe-provider*` copy) and restart OpenCode:
+To follow new releases automatically, use
+`"package": "opencode-vibe-provider@latest"` instead. OpenCode then
+[checks at startup and every 24 hours](https://opencode.ai/docs/plugins/) and
+reloads the plugin when it finds a newer version, which can also happen during a
+Vibe turn.
 
-```sh
-# WSL / Linux / macOS
-rm -rf ~/.cache/opencode/npm/opencode-vibe-provider@latest
-# or remove every cached copy of the provider:
-rm -rf ~/.cache/opencode/npm/opencode-vibe-provider*
-```
-
-```powershell
-# Windows PowerShell
-Remove-Item -Recurse -Force "$env:USERPROFILE\.cache\opencode\npm\opencode-vibe-provider@latest"
-# or remove every cached copy of the provider:
-Get-ChildItem "$env:USERPROFILE\.cache\opencode\npm" -Filter "opencode-vibe-provider*" |
-  Remove-Item -Recurse -Force
-```
+If an update fails, see
+[docs/troubleshooting.md](docs/troubleshooting.md#upgrading-opencode-vibe-provider).
 
 The model catalogue cache is separate: its key includes the resolved
 `vibe-acp` path and mtime, the Vibe `config.toml` path and mtime when present,
@@ -486,8 +479,8 @@ locations. Common entries:
 - Model list is stale after editing `config.toml` or upgrading `vibe-acp` ->
   the cache key normally invalidates automatically; run
   `npx vibe-acp-client --refresh-catalog` to rebuild immediately.
-- Unpinned npm plugin stays on an old version -> check and clear the cached
-  `~/.cache/opencode/npm/opencode-vibe-provider*` copy; see
+- Unpinned npm plugin stays on an old version -> this is expected until you run
+  `opencode plugin update opencode-vibe-provider`; see
   [Upgrading opencode-vibe-provider](#upgrading-opencode-vibe-provider).
 
 ## Platforms

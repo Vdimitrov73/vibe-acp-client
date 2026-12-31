@@ -232,43 +232,70 @@ installed.
 
 ## Upgrading opencode-vibe-provider
 
-For an unpinned npm install (`"package": "opencode-vibe-provider"`), OpenCode
-resolves `@latest` into its plugin cache under
-`~/.cache/opencode/npm/opencode-vibe-provider*` (`$env:USERPROFILE\.cache\opencode\npm`
-on Windows). A running OpenCode can keep using the cached copy after a new
-version is published; check the cached version, clear the cache entry, and
-restart OpenCode.
+The normal update commands are in
+[README.md](../README.md#upgrading-opencode-vibe-provider). This section covers
+what to do when they do not work.
 
-Check the cached plugin version:
+### `Plugin is not configured`
+
+`opencode plugin update` prints this on a freshly started service even when the
+configuration is correct, because the service has not loaded a project directory
+yet. `opencode plugin list` prints `No plugins found` for the same reason. Run
+`opencode models`, wait until `opencode plugin list` shows the plugin, then run
+the update again.
+
+### Restarting a service that systemd runs
+
+An update needs no restart. If you restart for another reason and a systemd user
+unit runs `opencode serve --service`, restart the unit (replace
+`opencode.service` with your unit name):
+
+```sh
+systemctl --user restart opencode.service
+```
+
+`opencode service restart` starts the replacement outside the unit, and systemd
+then keeps failing to start its own copy. To recover, run
+`opencode service stop`; a unit with `Restart=always` takes over again after its
+restart delay.
+
+### Reinstalling the plugin from an empty cache
+
+Use this only if `opencode plugin update` keeps failing. Close OpenCode Desktop,
+then stop the service, delete the cached plugin and load it again:
 
 ```sh
 # WSL / Linux / macOS
-ls -d ~/.cache/opencode/npm/opencode-vibe-provider*
-grep -H '"version"' ~/.cache/opencode/npm/opencode-vibe-provider*/package.json
-```
-
-```powershell
-# Windows PowerShell
-Get-ChildItem "$env:USERPROFILE\.cache\opencode\npm" -Filter "opencode-vibe-provider*" |
-  ForEach-Object { Get-Content (Join-Path $_.FullName "package.json") | Select-String '"version"' }
-```
-
-Clear the cached `opencode-vibe-provider@latest` entry (or every cached
-`opencode-vibe-provider*` copy) and restart OpenCode:
-
-```sh
-# WSL / Linux / macOS
+opencode service stop
 rm -rf ~/.cache/opencode/npm/opencode-vibe-provider@latest
-# or remove every cached copy of the provider:
-rm -rf ~/.cache/opencode/npm/opencode-vibe-provider*
+opencode models
 ```
 
 ```powershell
 # Windows PowerShell
+opencode service stop
 Remove-Item -Recurse -Force "$env:USERPROFILE\.cache\opencode\npm\opencode-vibe-provider@latest"
-# or remove every cached copy of the provider:
-Get-ChildItem "$env:USERPROFILE\.cache\opencode\npm" -Filter "opencode-vibe-provider*" |
-  Remove-Item -Recurse -Force
+opencode models
+```
+
+If systemd runs the service, use `systemctl --user stop opencode.service` before
+deleting and `systemctl --user start opencode.service` before `opencode models`.
+The first `opencode models` can print `No plugins were active` while the package
+installs; repeat `opencode plugin list` until the plugin appears. Do not use
+`pkill -f opencode`: it matches every process with `opencode` in its command line.
+
+`opencode plugin list` shows the version in use. To see which versions are cached
+(older ones stay on disk after an update):
+
+```sh
+# WSL / Linux / macOS
+grep -H '"version"' ~/.cache/opencode/npm/opencode-vibe-provider*/*/node_modules/opencode-vibe-provider/package.json
+```
+
+```powershell
+# Windows PowerShell
+Get-ChildItem "$env:USERPROFILE\.cache\opencode\npm\opencode-vibe-provider*\*\node_modules\opencode-vibe-provider\package.json" |
+  Select-String '"version"'
 ```
 
 After upgrading, the catalogue cache invalidates automatically when the
