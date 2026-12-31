@@ -438,10 +438,12 @@ either streams the install/upgrade command as the reply and spawns nothing.
   2.6.6).
   When no registered service matches this process (e.g. a plain
   `opencode serve` without `--service`), the bridge falls back to the
-  plugin `ctx.session.form` surface, whose events are untagged: forms
-  then render only on client open/hydration, and the bridge cancels a
-  form that stays unanswered for 120 s (`elicitationUnseenGraceMs`),
-  resolving as cancelled so Vibe restates the question in chat.
+  plugin `ctx.session.form` surface. Before OpenCode 2.7.0 its events are
+  untagged, so forms there render only on client open/hydration; from
+  2.7.0 on they are tagged and render live (checked on 2.6.6, 2.6.7 and
+  2.7.0). On every version the bridge cancels a form on this surface that
+  stays unanswered for 120 s (`elicitationUnseenGraceMs`), resolving as
+  cancelled so Vibe restates the question in chat.
   `elicitationTransport: "loopback" | "plugin"` selects the surface
   explicitly (default: loopback with plugin fallback).
 
