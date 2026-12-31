@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.11] - 2026-12-31
 
 ### Changed
 
@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format follows
 
 - Troubleshooting entry for OpenCode 2.7.0's `No plugins were active ... after
   5s` message on a first run.
+- The notes on question forms that do not appear live now apply only to
+  OpenCode versions before 2.7.0, which renders plugin-created forms live.
 
 ## [0.5.10] - 2026-12-27
 
