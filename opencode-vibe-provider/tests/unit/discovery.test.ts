@@ -36,6 +36,12 @@ function cachedRowJson(overrides: Record<string, unknown> = {}): string {
   });
 }
 
+/** Levels advertised but no default displayed: every model needs a fresh child. */
+const noDisplayedDefault = {
+  models: ["fake-model-a", "fake-model-b"],
+  thinkingLevelsByModel: { "fake-model-a": ["low"], "fake-model-b": ["max"] },
+};
+
 describe("discoverModels", () => {
   it("lists every advertised model with its thinking levels and image flag", async () => {
     const stub = makeStubCreateAgent({
@@ -58,24 +64,15 @@ describe("discoverModels", () => {
         { id: "fake-model-b", thinking: ["max"], aliases: ["fake-model-b"], confirmedThinking: "max" },
       ],
     });
-    // Main-loop switches interleaved with per-model default probes (F11).
-    expect(stub.calls.setModel).toEqual([
-      "fake-model-a",
-      "fake-model-a",
-      "fake-model-b",
-      "fake-model-b",
-    ]);
+    // One switch per model on one child yields levels and default (F11).
+    expect(stub.calls.setModel).toEqual(["fake-model-a", "fake-model-b"]);
     expect(stub.calls.prompts).toEqual([]);
-    // Main discovery agent + one fresh probe agent per model.
-    expect(stub.calls.disposed).toBe(3);
+    expect(stub.calls.creates).toBe(1);
+    expect(stub.calls.disposed).toBe(1);
   });
 
   it("forwards environment overrides to every discovery child", async () => {
-    const stub = makeStubCreateAgent({
-      models: ["fake-model-a", "fake-model-b"],
-      thinkingByModel: { "fake-model-a": ["low", "high"], "fake-model-b": ["max"] },
-      defaultThinkingByModel: { "fake-model-a": "high", "fake-model-b": "max" },
-    });
+    const stub = makeStubCreateAgent(noDisplayedDefault);
     const env = { VIBE_ENABLE_SUBAGENTS: "false" };
     const discovery = await discoverModels({
       createAgent: stub.createAgent,
@@ -203,10 +200,12 @@ describe("discoverModels", () => {
     expect(model["capabilities"]).toMatchObject({ input: ["text"] });
   });
 
-  it("reads thinking levels from _meta without switching models (R8)", async () => {
+  it("reads thinking levels from _meta (R8) and defaults from one child", async () => {
     const stub = makeStubCreateAgent({
       models: ["fake-model-a", "fake-model-b"],
-      thinkingLevelsByModel: { "fake-model-a": ["low", "high"], "fake-model-b": ["max"] },
+      thinkingLevelsByModel: { "fake-model-a": ["low", "high"], "fake-model-b": ["low", "max"] },
+      thinkingByModel: { "fake-model-a": ["low", "high"], "fake-model-b": ["low", "max"] },
+      defaultThinkingByModel: { "fake-model-a": "high", "fake-model-b": "low" },
     });
     const discovery = await discoverModels({
       createAgent: stub.createAgent,
@@ -214,14 +213,95 @@ describe("discoverModels", () => {
     });
     expect(discovery.kind).toBe("ok");
     if (discovery.kind === "ok") {
-      expect(discovery.models.map((m) => m.thinking)).toEqual([
-        ["low", "high"],
-        ["max"],
+      expect(discovery.models.map((m) => [m.thinking, m.confirmedThinking])).toEqual([
+        [["low", "high"], "high"],
+        [["low", "max"], "low"],
       ]);
     }
-    // Levels came from _meta; the default-level probes run on fresh
-    // throwaway agents (one per model) and switch models only there.
-    expect(stub.calls.creates).toBe(3);
+    expect(stub.calls.setModel).toEqual(["fake-model-a", "fake-model-b"]);
+    expect(stub.calls.creates).toBe(1);
+  });
+
+  it("starts a fresh child only for the model the discovery session cannot confirm", async () => {
+    const levels = {
+      "fake-model-a": ["low", "high"],
+      "fake-model-b": ["low", "high"],
+      "fake-model-c": ["low", "high"],
+    };
+    const stub = makeStubCreateAgent({
+      models: Object.keys(levels),
+      thinkingLevelsByModel: levels,
+      thinkingByModel: levels,
+      defaultThinkingByModel: {
+        "fake-model-a": "high",
+        "fake-model-b": "low",
+        "fake-model-c": "high",
+      },
+      // The first switch to b fails; the fresh child's switch succeeds.
+      rejectSetModelFor: new Set(["fake-model-b"]),
+      rejectSetModelTimes: 1,
+    });
+    const warnings: string[] = [];
+    const discovery = await discoverModels({
+      createAgent: stub.createAgent,
+      projectDir: "/tmp/opencode-discovery",
+      onWarning: (message) => warnings.push(message),
+    });
+    expect(discovery).toMatchObject({
+      kind: "ok",
+      models: [
+        { id: "fake-model-a", confirmedThinking: "high" },
+        { id: "fake-model-b", confirmedThinking: "low" },
+        { id: "fake-model-c", confirmedThinking: "high" },
+      ],
+    });
+    expect(stub.calls.creates).toBe(2);
+    expect(stub.calls.disposed).toBe(2);
+    expect(warnings).toEqual([]);
+  });
+
+  it("publishes levels without a default when the fresh child cannot confirm either", async () => {
+    const stub = makeStubCreateAgent({
+      models: ["fake-model-a"],
+      thinkingLevelsByModel: { "fake-model-a": ["low", "high"] },
+      failSetModelFor: new Set(["fake-model-a"]),
+    });
+    const warnings: string[] = [];
+    const discovery = await discoverModels({
+      createAgent: stub.createAgent,
+      projectDir: "/tmp/opencode-discovery",
+      onWarning: (message) => warnings.push(message),
+    });
+    expect(discovery.kind).toBe("ok");
+    if (discovery.kind !== "ok") return;
+    expect(discovery.models).toEqual([
+      { id: "fake-model-a", thinking: ["low", "high"], aliases: ["fake-model-a"] },
+    ]);
+    expect(stub.calls.creates).toBe(2);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("thinking default probe for fake-model-a failed");
+  });
+
+  it("never takes the default from an alias when the published id is refused", async () => {
+    const stub = makeStubCreateAgent({
+      models: ["deepseek-4.1", "deepseek-v4-1-flash-1017"],
+      thinkingByModel: { "deepseek-v4-1-flash-1017": ["off", "high"] },
+      defaultThinkingByModel: { "deepseek-v4-1-flash-1017": "high" },
+      failSetModelFor: new Set(["deepseek-4.1"]),
+    });
+    const discovery = await discoverModels({
+      createAgent: stub.createAgent,
+      projectDir: "/tmp/opencode-discovery",
+      metadata: buildMetadataIndex(
+        [],
+        [{ name: "deepseek-v4-1-flash-1017", alias: "deepseek-4.1", context: 1048576 }],
+      ),
+    });
+    expect(discovery.kind).toBe("ok");
+    if (discovery.kind !== "ok") return;
+    expect(discovery.models).toHaveLength(1);
+    expect(discovery.models[0]).toMatchObject({ id: "deepseek-4.1", thinking: ["off", "high"] });
+    expect(discovery.models[0]?.confirmedThinking).toBeUndefined();
   });
 
   it("publishes every advertised level and probes only the default (F11)", async () => {
@@ -290,14 +370,13 @@ describe("discoverModels", () => {
 
       const first = await run();
       expect(first.kind).toBe("ok");
-      // Discovery agent + one fresh probe agent for the single model.
-      expect(stub.calls.creates).toBe(2);
+      expect(stub.calls.creates).toBe(1);
 
       // Fresh cache hit: no probe spawned.
       now += 60_000;
       const second = await run();
       expect(second).toEqual(first);
-      expect(stub.calls.creates).toBe(2);
+      expect(stub.calls.creates).toBe(1);
 
       // Past the 6 h TTL: cached catalogue returned immediately, refreshed in background.
       now += 7 * 60 * 60_000;
@@ -307,12 +386,12 @@ describe("discoverModels", () => {
         const row = JSON.parse(readFileSync(cachePath, "utf8")) as { fetchedAt: number };
         return row.fetchedAt === now;
       });
-      expect(stub.calls.creates).toBe(4);
+      expect(stub.calls.creates).toBe(2);
 
       // Fresh at the refreshed timestamp: no new spawn.
       const afterRefresh = await run();
       expect(afterRefresh).toEqual(first);
-      expect(stub.calls.creates).toBe(4);
+      expect(stub.calls.creates).toBe(2);
 
       // Fingerprint (cache key) mismatch: stale row returned immediately, refreshed in background.
       now += 10_000;
@@ -320,9 +399,9 @@ describe("discoverModels", () => {
       const mismatch = await run("/other/vibe-acp");
       expect(mismatch).toEqual(first);
       await waitFor(() => readKey() !== previousKey && readKey().includes("/other/vibe-acp"));
-      expect(stub.calls.creates).toBe(6);
+      expect(stub.calls.creates).toBe(3);
       expect(await run("/other/vibe-acp")).toEqual(first);
-      expect(stub.calls.creates).toBe(6);
+      expect(stub.calls.creates).toBe(3);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -460,12 +539,12 @@ describe("discoverModels", () => {
 
       const first = await run();
       expect(first.kind).toBe("ok");
-      expect(stub.calls.creates).toBe(2);
+      expect(stub.calls.creates).toBe(1);
 
       // Unchanged binary and config.toml: fresh cache hit, no spawn.
       const hit = await run();
       expect(hit).toEqual(first);
-      expect(stub.calls.creates).toBe(2);
+      expect(stub.calls.creates).toBe(1);
 
       // config.toml mtime change invalidates the key via background refresh.
       writeFileSync(configPath, "[[models]]\nname = \"fake-model-a\"\n# edited\n", "utf8");
@@ -474,9 +553,9 @@ describe("discoverModels", () => {
       const afterConfigEdit = readKey();
       expect(await run()).toEqual(first);
       await waitFor(() => readKey() !== afterConfigEdit);
-      expect(stub.calls.creates).toBe(4);
+      expect(stub.calls.creates).toBe(2);
       expect(await run()).toEqual(first);
-      expect(stub.calls.creates).toBe(4);
+      expect(stub.calls.creates).toBe(2);
 
       // Binary mtime change (upgrade) invalidates the key via background refresh.
       utimesSync(binaryPath, new Date(baseNow - 1_000), new Date(baseNow - 1_000));
@@ -484,14 +563,14 @@ describe("discoverModels", () => {
       const afterBinaryEdit = readKey();
       expect(await run()).toEqual(first);
       await waitFor(() => readKey() !== afterBinaryEdit);
-      expect(stub.calls.creates).toBe(6);
+      expect(stub.calls.creates).toBe(3);
 
       // Explicit refresh bypasses the cache synchronously and rewrites it.
       await run({ refreshCatalog: true });
-      expect(stub.calls.creates).toBe(8);
+      expect(stub.calls.creates).toBe(4);
       const afterRefresh = await run();
       expect(afterRefresh.kind).toBe("ok");
-      expect(stub.calls.creates).toBe(8);
+      expect(stub.calls.creates).toBe(4);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -523,13 +602,8 @@ describe("discoverModels", () => {
 });
 
 describe("discovery children", () => {
-  const twoModels = {
-    models: ["fake-model-a", "fake-model-b"],
-    thinkingByModel: { "fake-model-a": ["low"], "fake-model-b": ["max"] },
-  };
-
   it("get the startup budget and stay reap-tracked until disposed", async () => {
-    const stub = makeStubCreateAgent(twoModels);
+    const stub = makeStubCreateAgent(noDisplayedDefault);
     let tracked = 0;
     let live = 0;
 
@@ -556,7 +630,7 @@ describe("discovery children", () => {
   it("are killed on abort, which spawns nothing more and caches nothing", async () => {
     const dir = mkdtempSync(join(tmpdir(), "vibe-discovery-abort-"));
     try {
-      const stub = makeStubCreateAgent(twoModels);
+      const stub = makeStubCreateAgent(noDisplayedDefault);
       const abort = new AbortController();
       const warnings: string[] = [];
       let kills = 0;
@@ -576,7 +650,7 @@ describe("discovery children", () => {
         cachePath: join(dir, "catalog.json"),
         signal: abort.signal,
         onWarning: (message) => warnings.push(message),
-        // Teardown lands while the first default probe is starting.
+        // Teardown lands while the first fallback child is starting.
         trackAgent: () => {
           if (stub.calls.creates === 2) abort.abort();
           return () => undefined;
@@ -587,6 +661,45 @@ describe("discovery children", () => {
       expect(stub.calls.creates).toBe(2);
       expect(stub.calls.disposed).toBe(2);
       expect(kills).toBe(1);
+      expect(warnings).toEqual([]);
+      expect(existsSync(join(dir, "catalog.json"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("discovery teardown", () => {
+  it("spawns no fallback child when aborted during a model switch", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vibe-discovery-abort-switch-"));
+    try {
+      const levels = { "fake-model-a": ["low"], "fake-model-b": ["max"] };
+      const stub = makeStubCreateAgent({
+        models: Object.keys(levels),
+        thinkingLevelsByModel: levels,
+        thinkingByModel: levels,
+      });
+      const abort = new AbortController();
+      const warnings: string[] = [];
+      const discovery = await discoverModels({
+        createAgent: async (options) => {
+          const agent = await stub.createAgent(options);
+          return Object.assign(agent, {
+            setModel: async () => {
+              abort.abort();
+              throw new Error("connection closed");
+            },
+          });
+        },
+        projectDir: dir,
+        cachePath: join(dir, "catalog.json"),
+        signal: abort.signal,
+        onWarning: (message) => warnings.push(message),
+      });
+
+      expect(discovery.kind).toBe("placeholder");
+      expect(stub.calls.creates).toBe(1);
+      expect(stub.calls.disposed).toBe(1);
       expect(warnings).toEqual([]);
       expect(existsSync(join(dir, "catalog.json"))).toBe(false);
     } finally {

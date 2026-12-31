@@ -213,6 +213,21 @@ with `VIBE_REFRESH_CATALOG=1` to bypass and rewrite the cache on that
 activation. Placeholder results (runtime missing or outdated) are never
 cached. If the provider itself never loads, see the next section.
 
+### `No plugins were active ... after 5s`
+
+OpenCode 2.7.0 and later print this from `opencode models` (exit 1) when no
+plugin finishes loading within 5 seconds. Earlier versions printed a list
+without the `vibe-agent` models instead. It is expected once when there is no
+catalogue cache yet (first run, or after `--refresh-catalog`): activation waits
+for one `vibe-acp` cold start plus discovery, typically 10-20 seconds, longer on
+a loaded machine. Discovery continues in the OpenCode service, so wait and run
+the command again.
+
+If it keeps returning, check whether `opencode models` later lists
+`vibe-agent/vibe-outdated` or `vibe-agent/vibe-not-installed`. Those results are
+never cached, so every activation repeats the wait until Vibe is upgraded or
+installed.
+
 ## Upgrading opencode-vibe-provider
 
 For an unpinned npm install (`"package": "opencode-vibe-provider"`), OpenCode

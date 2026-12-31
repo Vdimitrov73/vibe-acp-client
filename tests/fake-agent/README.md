@@ -61,6 +61,8 @@ stdout and exits `0`.
 | `thinking` | Additive with `model`: advertises a `thought_level` option with `low`/`high` (default `high`) and accepts either value, returning the updated options. |
 | `thinking-reject` | Additive with `model`: advertises the same `thinking` option but rejects every thinking write with `-32602` (simulates config/admin pinning). |
 | `slow-thinking` | Additive with `thinking`: delays thinking config writes by `FAKE_AGENT_SLOW_CONFIG_MS` (default 150 ms), letting tests abort mid-write. |
+| `thinking-defaults` | Additive with `model`: every model choice names its levels in `_meta.thinking_levels`, and the `thinking` option always displays the selected model's own default (`fake-model-a` low, `fake-model-b` high), like vibe-acp 3.2.10. |
+| `first-switch-only` | Additive with `model`: a session honours its first model write; a later write to another model is acknowledged with the first model and not applied. A client that needs the other model must open a fresh session. |
 
 `--error-code <negative int>` overrides the code used by the `error` scenario
 (`-32603` is handled explicitly; any other code gets a generic message).

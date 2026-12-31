@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Model discovery reads every model's default thinking level from the discovery
+  session instead of starting one extra `vibe-acp` child per model, so an
+  uncached discovery normally costs one cold start instead of one plus the
+  number of models. A model whose switch that session does not confirm, or that
+  displays no usable default, still gets a fresh child of its own.
+
+### Documentation
+
+- Troubleshooting entry for OpenCode 2.7.0's `No plugins were active ... after
+  5s` message on a first run.
+
 ## [0.5.10] - 2026-12-27
 
 ### Added

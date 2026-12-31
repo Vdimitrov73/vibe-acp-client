@@ -113,11 +113,15 @@ except those marked file-only:
 At activation the plugin runs discovery once, in a throwaway session in the
 server process's working directory: `initialize`, `session/new`, then for
 each advertised `model` choice a `session/set_config_option` switch and a
-read-back of the advertised `thinking` choices, plus one short-lived child per
-model to read its default thinking level. No prompt is ever sent, so discovery
-is never billable. Discovery children are reaped with the provider's other
-children, and unloading the plugin kills a running background refresh without
-caching its partial result. Results are cached for 6 hours in
+read-back of the advertised `thinking` choices and the model's default level.
+One `vibe-acp` child serves every model, because its cold start dominates
+discovery time. If that session does not confirm a model switch, or displays no
+usable default for the model, that one model is read again in a fresh
+short-lived child; if that yields no default either, its levels are published
+without one. No prompt is ever sent, so discovery is never billable. Discovery
+children are reaped with the provider's other children, and unloading the
+plugin kills a running background refresh without caching its partial result.
+Results are cached for 6 hours in
 `vibe-agent-catalog.json` (config dir) with a key that includes the resolved
 `vibe-acp` binary path and mtime, the Vibe `config.toml` path and mtime when
 present, and the cache schema version. A fresh matching entry skips discovery.
