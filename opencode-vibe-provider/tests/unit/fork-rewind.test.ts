@@ -91,6 +91,80 @@ describe("native fork/rewind lineage (R16)", () => {
   });
 });
 
+describe("lineage after a host compaction", () => {
+  const checkpoint = "<conversation-checkpoint>\n<summary>sum</summary>";
+  const compacted = [
+    { id: "cp", role: "user" },
+    { id: "u3", role: "user" },
+    { id: "a3", role: "assistant", providerID: "vibe-agent" },
+    { id: "u4", role: "user" },
+  ];
+
+  // Two turns, a compaction, then two more turns. The first journal held as
+  // many positions as the new message list, so a count alone looks aligned.
+  async function compactedRegistry(idleTimeoutMs = 0) {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      replayUserTexts: ["one", "two", "/compact", "three", "four"],
+    });
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs,
+      prestart: false,
+    });
+    registries.push(registry);
+    await registry.run(input("ses-1", [user("one")]));
+    await registry.run(input("ses-1", [user("one"), user("two")]));
+    registry.observeCompaction("ses-1", [user("one"), user("two")] as never);
+    await registry.run(input("ses-1", [user(checkpoint), user("three")]));
+    await registry.run(input("ses-1", [user(checkpoint), user("three"), user("four")]));
+    registry.observeContext("ses-1", compacted);
+    return { stub, registry };
+  }
+
+  it("undo reseeds instead of rewinding to a pre-compaction message", async () => {
+    const { stub, registry } = await compactedRegistry();
+    await registry.applyRevert("ses-1", "u4");
+    expect(stub.calls.rewinds).toEqual([]);
+
+    await registry.run(input("ses-1", [user(checkpoint), user("three"), user("other")]));
+    expect(stub.calls.creates).toBe(2);
+    expect(stub.calls.prompts.at(-1)).toContain("User: three");
+    expect(stub.calls.prompts.at(-1)).toContain("User: other");
+
+    // The reseeded session has a complete journal again: native undo works.
+    await registry.run(
+      input("ses-1", [user(checkpoint), user("three"), user("other"), user("five")]),
+    );
+    registry.observeContext("ses-1", [...compacted, { id: "u5", role: "user" }]);
+    await registry.applyRevert("ses-1", "u5");
+    expect(stub.calls.rewinds).toEqual(["replay-1"]);
+  });
+
+  it("fork reseeds instead of cutting at a pre-compaction message", async () => {
+    const { stub, registry } = await compactedRegistry();
+    await registry.applyFork("ses-1", { type: "through", messageID: "u3" });
+    expect(stub.calls.forks).toEqual([]);
+    await registry.run(input("ses-1", [user(checkpoint), user("three"), user("other")]));
+    expect(stub.calls.prompts.at(-1)).toContain("User: three");
+  });
+
+  it("undo of a retired session reseeds on the same turn", async () => {
+    const { stub, registry } = await compactedRegistry(20);
+    await viWaitFor(() => {
+      const entry = (
+        registry as unknown as { entries: Map<string, { kind: string }> }
+      ).entries.get("ses-1");
+      if (entry?.kind !== "retired") throw new Error("not retired yet");
+    });
+    await registry.applyRevert("ses-1", "u4");
+    await registry.run(input("ses-1", [user(checkpoint), user("three"), user("four")]));
+    expect(stub.calls.rewinds).toEqual([]);
+    expect(stub.calls.prompts.at(-1)).toContain("User: three");
+    expect(stub.calls.prompts.at(-1)).toContain("User: four");
+  });
+});
+
 describe("fork boundaries before/through (N4)", () => {
   async function seededRegistry() {
     const stub = makeStubCreateAgent({

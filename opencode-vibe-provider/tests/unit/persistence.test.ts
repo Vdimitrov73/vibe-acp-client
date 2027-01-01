@@ -541,6 +541,27 @@ describe("image forwarding (R13)", () => {
   });
 });
 
+describe("compacted sessions across a restart", () => {
+  it("neither compacts nor sends the delivered messages again", async () => {
+    const store = new FileSessionStore(join(tempDir(), "sessions.json"));
+    const checkpoint = "<conversation-checkpoint>\n<summary>sum</summary>";
+    const first = registryOn(store);
+    await first.run(input("ses-cp", textPrompt("start")));
+    first.observeCompaction("ses-cp", [
+      { role: "user", content: [{ type: "text", text: "start" }] },
+    ]);
+    await first.run(input("ses-cp", textPrompt(checkpoint, "next")));
+    await first.disposeAll();
+
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const second = registryOn(store, {}, stub);
+    await second.run(input("ses-cp", textPrompt(checkpoint, "next", "more")));
+    expect(stub.calls.loads).toHaveLength(1);
+    expect(stub.calls.prompts).toEqual(["more"]);
+    await second.disposeAll();
+  });
+});
+
 describe("damaged rows on disk (C2)", () => {
   it("blocks only the session whose delivery is uncertain", async () => {
     const path = join(tempDir(), "sessions.json");

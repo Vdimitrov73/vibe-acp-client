@@ -414,7 +414,6 @@ interface ActiveTurn {
   parkedResolve: () => void;
   /** One bridged host call may park per logical turn. */
   bridgedParked: boolean;
-  deliveredCountBefore: number;
   inflight: InflightRecord;
   deliveredImagesNext: ImageRef[][];
   newFingerprints: readonly string[];
@@ -452,6 +451,23 @@ export interface PlannedMessage {
 }
 
 /**
+ * Whether the request opens with a host checkpoint Vibe has not received yet.
+ * OpenCode keeps the checkpoint as the first message of every later request,
+ * so once it is delivered those requests are ordinary incremental turns.
+ */
+function opensNewCheckpoint(
+  delivered: readonly string[],
+  messages: readonly PlannedMessage[],
+): boolean {
+  const first = messages[0];
+  return (
+    first !== undefined &&
+    first.text.startsWith(CHECKPOINT_OPEN) &&
+    delivered[0] !== first.fingerprint
+  );
+}
+
+/**
  * Decides what a turn delivers, purely from delivery state and the
  * request's message fingerprints: seed on first contact or divergence,
  * incremental otherwise, checkpoint catch-up (behind + post-checkpoint)
@@ -465,8 +481,7 @@ export function planDelivery(
   if (state.unplaced === true) {
     return { seed: true, restart: true, units: [], newFingerprints: fingerprints };
   }
-  const first = messages[0];
-  if (first !== undefined && first.text.startsWith(CHECKPOINT_OPEN)) {
+  if (opensNewCheckpoint(state.deliveredFingerprints, messages)) {
     const checkpointHash = fingerprints[0] as string;
     return {
       seed: false,
@@ -1702,6 +1717,36 @@ export class SessionRegistry {
     return null;
   }
 
+  /**
+   * Appends one delivered prompt to the journal; call it before the
+   * delivered fingerprints move on. A new host checkpoint replaces the
+   * message list, so older entries no longer name positions in it: the
+   * journal is dropped and stays short of the delivered count, which
+   * `assertJournalMapsDelivered` turns into a seeded restart.
+   */
+  private journalDelivery(
+    live: LiveEntry,
+    fingerprints: readonly string[],
+    seed: boolean,
+  ): void {
+    const delivered = live.deliveredFingerprints;
+    if (!seed && delivered[0] !== fingerprints[0]) {
+      live.journal = [];
+      return;
+    }
+    live.journal.push({
+      covers: Math.max(0, fingerprints.length - (seed ? 0 : delivered.length)),
+    });
+  }
+
+  /** Refuses a native cut when the journal cannot place every delivered message. */
+  private assertJournalMapsDelivered(entry: LiveEntry): void {
+    const covered = entry.journal.reduce((sum, item) => sum + item.covers, 0);
+    if (covered !== entry.deliveredFingerprints.length) {
+      throw new Error("the journal does not cover the delivered messages");
+    }
+  }
+
   /** Journal entry index containing delivered-message position `cut`. */
   private journalIndexAt(journal: readonly { covers: number }[], cut: number): number {
     let covered = 0;
@@ -1820,6 +1865,7 @@ export class SessionRegistry {
   ): Promise<void> {
     try {
       if (retained < 1) throw new Error("fork retains no journal entry");
+      this.assertJournalMapsDelivered(entry);
       entry = await this.ensureJournalIds(entry);
       const journal = entry.journal;
       const at = this.journalIndexAt(journal, retained - 1);
@@ -1936,6 +1982,7 @@ export class SessionRegistry {
 
   private async applyRevertLive(entry: LiveEntry, index: number): Promise<void> {
     try {
+      this.assertJournalMapsDelivered(entry);
       entry = await this.ensureJournalIds(entry);
       const journal = entry.journal;
       const at = this.rewindEntryAt(journal, index);
@@ -2339,12 +2386,10 @@ export class SessionRegistry {
     const commitDelivery = (): void => {
       if (delivered) return;
       delivered = true;
+      this.journalDelivery(live, active.newFingerprints, active.inflight.seed === true);
       live.deliveredFingerprints = [...active.newFingerprints];
       live.deliveredImages = active.deliveredImagesNext;
       live.messages = active.messagesBefore + 1;
-      live.journal.push({
-        covers: Math.max(0, active.newFingerprints.length - active.deliveredCountBefore),
-      });
       live.inflight = undefined;
       live.behind = [];
       live.unplaced = false;
@@ -2593,7 +2638,7 @@ export class SessionRegistry {
       if (entry.unplaced === true) choose("rebuilt_history_unplaced", true);
       else if (plan.restart) choose("rebuilt_transcript_diverged", true);
     }
-    const forkFallbackSeed =
+    let forkFallbackSeed =
       (entry?.kind === "live" && entry.forkFallback) || plan.restart;
 
     if (entry?.kind === "live" && (plan.restart || entry.forkFallback)) {
@@ -2608,7 +2653,9 @@ export class SessionRegistry {
       // Opening may have confirmed an inflight delivery (or seeded fresh);
       // re-plan against the state that is actually live now.
       plan = planDelivery(this.stateOf(entry), planned);
-      if (plan.restart && !entry.seedPending) {
+      // A cut that failed while reopening left the undone turns in Vibe.
+      if ((plan.restart || entry.forkFallback) && !entry.seedPending) {
+        forkFallbackSeed = true;
         choose(
           entry.forkFallback
             ? "rebuilt_fork_fallback"
@@ -2886,9 +2933,7 @@ export class SessionRegistry {
       await this.persistEntry(live).catch(() => undefined);
       throw abortErrorOf(input.signal as AbortSignal);
     }
-    const checkpointDelivery =
-      planned[0]?.text.startsWith(CHECKPOINT_OPEN) === true;
-    const deliveredImagesNext = seed || checkpointDelivery
+    const deliveredImagesNext = seed || opensNewCheckpoint(live.deliveredFingerprints, planned)
       ? deliveredImages
       : [
           ...live.deliveredImages,
@@ -2961,7 +3006,6 @@ export class SessionRegistry {
         streaming: input.onPart !== undefined,
         parkedResolve: parkResolve,
         bridgedParked: false,
-        deliveredCountBefore: live.deliveredFingerprints.length,
         inflight: live.inflight as InflightRecord,
         deliveredImagesNext,
         newFingerprints: plan.newFingerprints,
@@ -2990,13 +3034,10 @@ export class SessionRegistry {
       const result = raced.res;
       for (const part of converter.finishParts()) input.onPart?.(part);
       const usage = live.tracker.settle(result.usage);
-      const covers = seed
-        ? planned.length
-        : Math.max(0, plan.newFingerprints.length - live.deliveredFingerprints.length);
+      this.journalDelivery(live, plan.newFingerprints, seed);
       live.deliveredFingerprints = [...plan.newFingerprints];
       live.deliveredImages = deliveredImagesNext;
       live.messages = (live.inflight?.messagesBefore ?? live.messages) + 1;
-      live.journal.push({ covers });
       live.inflight = undefined;
       live.behind = [];
       live.unplaced = false;
@@ -3159,13 +3200,7 @@ export class SessionRegistry {
   private commitInflight(live: LiveEntry, imagesNext: ImageRef[][] | undefined): void {
     const inflight = live.inflight;
     if (inflight === undefined) return;
-    live.journal.push({
-      covers: Math.max(
-        0,
-        inflight.deliveredFingerprints.length -
-          (inflight.seed ? 0 : live.deliveredFingerprints.length),
-      ),
-    });
+    this.journalDelivery(live, inflight.deliveredFingerprints, inflight.seed === true);
     live.deliveredFingerprints = [...inflight.deliveredFingerprints];
     if (imagesNext !== undefined) live.deliveredImages = imagesNext;
     live.messages = inflight.messagesBefore + 1;
@@ -3536,6 +3571,9 @@ export class SessionRegistry {
       entry.deliveredFingerprints = [];
       entry.deliveredImages = [];
       entry.messages = 0;
+      entry.journal = [];
+      entry.pendingForkCut = undefined;
+      entry.pendingRevertCut = undefined;
       entry.behind = [];
       entry.mirroredHash = undefined;
       entry.inflight = undefined;
@@ -3600,6 +3638,7 @@ export class SessionRegistry {
       entry.inflight = inflight;
       return;
     }
+    this.journalDelivery(entry, inflight.deliveredFingerprints, inflight.seed === true);
     entry.deliveredFingerprints = [...inflight.deliveredFingerprints];
     entry.messages = expected;
     entry.inflight = undefined;

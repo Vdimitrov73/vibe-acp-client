@@ -104,6 +104,25 @@ describe("planDelivery", () => {
     expect(again.mirrorHash).toBeUndefined();
   });
 
+  it("delivers only new messages once the checkpoint itself was delivered", () => {
+    const checkpoint = "<conversation-checkpoint>\n<summary>S</summary>";
+    const delivered = { deliveredFingerprints: [fp(checkpoint), fp("next")], behind: [] };
+    // A restart forgets mirroredHash; the delivered checkpoint still counts.
+    const plan = planDelivery(delivered, msgs(checkpoint, "next", "more"));
+    expect(plan).toMatchObject({ seed: false, restart: false });
+    expect(plan.units).toEqual([{ text: "more", messageIndex: 2 }]);
+    expect(plan.mirrorHash).toBeUndefined();
+    expect(planDelivery(delivered, msgs(checkpoint, "next")).units).toEqual([]);
+
+    const edited = planDelivery(delivered, msgs(checkpoint, "edited"));
+    expect(edited).toMatchObject({ seed: true, restart: true });
+
+    const second = "<conversation-checkpoint>\n<summary>S2</summary>";
+    const again = planDelivery({ ...delivered, behind: ["swallowed"] }, msgs(second, "last"));
+    expect(again.units.map((unit) => unit.text)).toEqual(["swallowed", "last"]);
+    expect(again.mirrorHash).toBe(fp(second));
+  });
+
   it("seeds and restarts on an unplaced checkpoint", () => {
     const plan = planDelivery(
       { deliveredFingerprints: [fp("a")], behind: [], unplaced: true },
@@ -161,6 +180,37 @@ describe("SessionRegistry", () => {
     expect(stub.calls.creates).toBe(1);
   });
 
+  it("sends each message once across turns and compactions", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const registry = makeRegistry(stub);
+    const user = (text: string) => ({
+      role: "user" as const,
+      content: [{ type: "text" as const, text }],
+    });
+    const one = "<conversation-checkpoint>\n<summary>one</summary>";
+    const two = "<conversation-checkpoint>\n<summary>two</summary>";
+
+    await registry.run(runInput("ses-1", ["first"]));
+    registry.observeCompaction("ses-1", [user("first")]);
+    await registry.run(runInput("ses-1", [one, "next"]));
+    await registry.run(runInput("ses-1", [one, "next", "more"]));
+    await registry.run(runInput("ses-1", [one, "next", "more", "last"]));
+    registry.observeCompaction("ses-1", [one, "next", "more", "last"].map(user));
+    await registry.run(runInput("ses-1", [two, "after"]));
+    await registry.run(runInput("ses-1", [two, "after", "end"]));
+
+    expect(stub.calls.prompts.slice(1)).toEqual([
+      "/compact",
+      "next",
+      "more",
+      "last",
+      "/compact",
+      "after",
+      "end",
+    ]);
+    expect(stub.calls.creates).toBe(1);
+  });
+
   describe("failed compaction mirror (C1)", () => {
     const checkpoint = "<conversation-checkpoint>\n<summary>sum</summary>";
     const compactions = (stub: ReturnType<typeof makeStubCreateAgent>) =>
@@ -198,7 +248,7 @@ describe("SessionRegistry", () => {
       expect((await registry.run(runInput("ses-1", [checkpoint, "next"]))).text).toBe("ok");
       await registry.run(runInput("ses-1", [checkpoint, "next", "more"]));
       expect(compactions(stub)).toHaveLength(1);
-      expect(stub.calls.prompts.at(-1)).toContain("more");
+      expect(stub.calls.prompts.at(-1)).toBe("more");
       expect(notices).toEqual([expect.stringContaining("(compaction failed)")]);
     });
 

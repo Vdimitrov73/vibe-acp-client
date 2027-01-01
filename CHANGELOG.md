@@ -33,6 +33,11 @@ All notable changes to this project are documented here. The format follows
 - A failed `/compact` after OpenCode compacts a conversation now shows one
   warning, and an aborted one runs again on the next turn. The allowance is
   checked again after compacting, before your message is sent.
+- After OpenCode compacts a conversation, each later message is sent to Vibe on
+  its own. Before, every turn sent all messages since the compaction again, and a
+  restart could also repeat the `/compact`.
+- Undoing or forking after a compaction now restarts the Vibe session from the
+  OpenCode history. Before, it could cut the Vibe session at the wrong message.
 - Cancelling a call that is still waiting for a free Vibe slot ends it at once.
 - Temporary attachment files left by a crash are removed after an hour, and the
   model catalogue cache is now readable only by its owner.

@@ -179,6 +179,8 @@ either streams the install/upgrade command as the reply and spawns nothing.
    followed by the post-checkpoint ones — so Vibe's native compaction
    (your `auto_compact_threshold`) does the heavy lifting inside the
    session, and the published 1M context is real, not a flattening cap.
+   Later requests still open with the same checkpoint; once it has been
+   delivered they are ordinary turns that send only the new messages.
 4. Thought chunks stream as `reasoning` parts, Vibe's tool calls/results
    as provider-executed `tool-call`/`tool-result` parts (announced and
    settled exactly once), and a Vibe `plan` as a synthetic `todowrite`
@@ -290,7 +292,9 @@ either streams the install/upgrade command as the reply and spawns nothing.
   `restoreFiles: false` - OpenCode owns the tree). Other providers'
   turns catch up in one prompt instead of re-seeding. Unmappable
   boundaries (including inside a packed seed entry with no edge) fall
-  back to a seeded restart with a visible notice.
+  back to a seeded restart with a visible notice. So does any boundary
+  after an OpenCode compaction, because journal entries no longer match
+  the compacted message list.
 - **Prestart spare (Phase 3, Wave 3 defaults).** One warmed `vibe-acp`
   child is held per activation for the directory sessions actually spawn in
   (only when runtime resolution succeeds); a same-cwd session adopts it and a
