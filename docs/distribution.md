@@ -97,7 +97,12 @@ instruction fails CI. It verifies package identities, that neither package is pr
 provider dependency is a caret semver range satisfied by the root version and
 the locked facade version, and that the provider lock's facade tarball resolves
 from `https://registry.npmjs.org/vibe-acp-client/-/vibe-acp-client-0.5.11.tgz`.
-Release tags matching `^v\d+\.\d+\.\d+$` must equal `v<version>`.
+Release tags matching `^v\d+\.\d+\.\d+$` must equal `v<version>`. No pipeline
+runs for a tag, so check the tag yourself before pushing it:
+
+```sh
+npm run check:versions -- v0.5.11
+```
 
 `npm run audit:mandate` (`scripts/audit-mandate.mjs`) checks the root and
 provider manifests: package identity, public state, ESM, Node floor, single
@@ -166,8 +171,13 @@ It does not publish or run lifecycle scripts.
   npmjs.org, then installs, builds, smoke-tests and publishes
   `opencode-vibe-provider`. There is no publish credential in the repository.
 - GitHub Actions runs the same verification on pushes to `main`, pull requests
-  and manual dispatch on Node 22.24.0. It has no release trigger or publish
-  job.
+  and manual dispatch on Node 22.24.0.
+- `.github/workflows/publish.yml` is the manual GitHub publish workflow. It
+  publishes the same two packages in the same order, and it stops before
+  anything else unless the CI workflow has already passed for the exact commit.
+  Nothing publishes on a push or a tag.
+- Both publish jobs run on Node 24.15.0. The GitHub one pins its actions to
+  commit SHAs; update the SHA and its version comment together.
 - Keep `package-lock.json` and `opencode-vibe-provider/package-lock.json`
   committed. Both lockfiles are regenerated cleanly under Node 24.15.0 and npm
   12.0.2; both packages retain the `engines.node >=22.19.0` floor.

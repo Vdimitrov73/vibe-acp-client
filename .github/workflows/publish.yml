@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
   id-token: write
 
@@ -14,13 +15,24 @@ jobs:
     timeout-minutes: 20
     if: github.ref == 'refs/heads/main'
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - name: Require a passing CI run for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PASSED="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success" --jq .total_count)"
+          if ! [ "$PASSED" -ge 1 ]; then
+            echo "::error::CI has not passed for $GITHUB_SHA. Wait for the CI workflow to succeed, then publish again."
+            exit 1
+          fi
 
-      - name: Set up Node.js 24
-        uses: actions/setup-node@v4
+      # Third-party actions are pinned: this job can publish to npm.
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Node.js 24.15.0
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "24"
+          node-version: 24.15.0
           registry-url: "https://registry.npmjs.org"
 
       - name: Report runtime versions

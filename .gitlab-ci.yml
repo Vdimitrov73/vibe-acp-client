@@ -203,7 +203,7 @@ verify-windows:
 
 publish-npm:
   stage: publish
-  image: node:24-bookworm-slim
+  image: node:24.15.0-bookworm-slim
   needs:
     - job: verify
   rules:
