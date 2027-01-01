@@ -24,6 +24,8 @@ export interface StubConfig {
   /** Limit matching setModel rejections; unset means every attempt rejects. */
   readonly rejectSetModelTimes?: number;
   readonly failRunTask?: boolean;
+  /** The first runTask rejects with this; `afterEvents` sends eventsOnRun first. */
+  readonly firstRunError?: { readonly error: unknown; readonly afterEvents?: boolean };
   readonly failLoad?: boolean;
   /** Wire id of the thinking option (default "thinking"). */
   readonly thinkingOptionId?: string;
@@ -399,6 +401,14 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
         runAttempts += 1;
         if (config.failRunTask === true) {
           throw new Error("agent exploded");
+        }
+        if (config.firstRunError !== undefined && runAttempts === 1) {
+          if (config.firstRunError.afterEvents === true) {
+            for (const update of config.eventsOnRun ?? []) {
+              options.onEvent?.({ sessionId: "sess-stub", update } as never);
+            }
+          }
+          throw config.firstRunError.error;
         }
         if (config.failOnAbort === true) {
           await new Promise<void>((resolveAbort, rejectAbort) => {

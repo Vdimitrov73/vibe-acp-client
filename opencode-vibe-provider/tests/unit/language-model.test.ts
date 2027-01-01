@@ -347,6 +347,44 @@ describe("ephemeral billing gate (F7)", () => {
     ).rejects.toThrow(/allowance is fully spent/);
     expect(stub.calls.prompts).toEqual([]);
   });
+
+  it.each([
+    {
+      name: "refuses a spent week",
+      budget: {
+        usagePercentage: 50,
+        paygEnabled: true,
+        windows: [{ name: "week", usagePercentage: 100 }],
+      },
+      refused: true,
+    },
+    { name: "warns on a missing percentage", budget: { paygEnabled: false }, refused: false },
+  ])("$name", async ({ budget, refused }) => {
+    const notices: string[] = [];
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      account: { status: "ready", plan: { kind: "chat", title: "Pro" }, budget },
+    });
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      createAgent: stub.createAgent,
+      ...accountReaders(),
+      allowPayg: false,
+      onNotice: (_level, message) => notices.push(message),
+    });
+    const call = model.doGenerate(
+      callOptions({ headers: { [CWD_HEADER]: "/tmp/opencode-lm-cwd" } }),
+    );
+    if (refused) {
+      await expect(call).rejects.toThrow(/weekly Vibe allowance is fully spent/);
+      expect(stub.calls.prompts).toEqual([]);
+      expect(notices).toEqual([]);
+    } else {
+      await call;
+      expect(stub.calls.prompts).toHaveLength(1);
+      expect(notices).toEqual([expect.stringContaining("did not report how much")]);
+    }
+  });
 });
 
 describe("toolSpecs", () => {

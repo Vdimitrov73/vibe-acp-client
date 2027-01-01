@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The provider now refuses a turn, with nothing sent, when the account cannot be
+  read after the previous turn and a second read fails as well. Before, it kept
+  using the last known figure, which could let turns draw on pay-as-you-go. A
+  Mistral billing outage therefore blocks turns until the account can be read.
+
+### Fixed
+
+- The provider now honours the weekly Vibe allowance. It read only the monthly
+  figure, so a turn could draw on pay-as-you-go with `allowPayg` off once the
+  week was spent.
+- A weekly refusal from Vibe can no longer lock the OpenCode session. Vibe's own
+  message is shown and the next message continues the session.
+- A prompt whose turn hit the allowance partway through is no longer sent again
+  with the next message, which could have run the same work twice.
+- The next prompt waits for the account read that follows each turn, and a
+  steered follow-up after a host-tool call passes the allowance check too.
+- A turn that runs while Vibe reports no usage percentage now shows one warning.
+
 ### Documentation
 
 - Updating the provider now uses `opencode plugin update`, which needs no restart,

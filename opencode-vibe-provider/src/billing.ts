@@ -8,12 +8,13 @@
  * scripts/audit-mandate.mjs). They return account metadata - identity id,
  * subscription plan, budget view - never credential material, and the raw
  * answers are never logged, persisted or forwarded: only the derived
- * `Balance` (usage share, reset day, PAYG flag) is kept, in memory.
+ * `Balance` (usage shares, reset times, PAYG flag) is kept, in memory.
  *
  * Fail closed: anything missing, malformed or unknown (account not ready,
  * plan not the subscription chat plan, organisation-managed Team plan,
  * non-Vibe API key scope, unreadable budget view, non-boolean PAYG
- * setting) refuses the turn before any prompt is sent.
+ * setting) refuses the turn before any prompt is sent. The one exception is
+ * a missing usage percentage: the turn runs, with a warning.
  */
 
 import type { VibeAgent } from "vibe-acp-client/vibe";
@@ -37,11 +38,21 @@ export function accountReaders(): {
   };
 }
 
-export interface Balance {
-  /** `budget.usagePercentage`: percent of the subscription allowance spent. */
+/** A shorter window inside the month, such as the week (`budget.windows`). */
+export interface BalanceWindow {
+  readonly name: string;
+  /** Percent of the window spent; absent when Vibe sent no readable figure. */
   readonly usage?: number;
-  /** `budget.resetAt` as `YYYY-MM-DD`: the day the allowance period resets. */
+  /** When the window resets, in epoch milliseconds. */
+  readonly resetsAtMs?: number;
+}
+
+export interface Balance {
+  /** `budget.usagePercentage`: percent of the monthly allowance spent. */
+  readonly usage?: number;
+  /** `budget.resetAt` as `YYYY-MM-DD`: the day the month resets. */
   readonly reset?: string;
+  readonly windows?: readonly BalanceWindow[];
   /** `budget.paygEnabled`: past-allowance usage bills to the top-up credit. */
   readonly payg: boolean;
 }
@@ -49,11 +60,44 @@ export interface Balance {
 const SUBSCRIPTION_PLAN = "chat";
 const VIBE_KEY_SCOPE = "vibe";
 const ORGANISATION_PLAN_TITLE = "Team";
+const FULL_PERCENT = 100;
+const MAX_WINDOWS = 8;
+const MAX_REFUSAL_CHARS = 500;
+/** Vibe shares this code between rate limits and spent allowances. */
+const RATE_LIMITED_CODE = -31001;
+const GENERIC_EXHAUSTED = /out of vibe allowance/i;
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+function percentOf(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function instantOf(value: unknown): number | undefined {
+  if (typeof value !== "string") return undefined;
+  // Vibe reads a time without an offset as UTC; Date.parse would use local time.
+  const unzoned = value.includes("T") && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value);
+  const ms = Date.parse(unzoned ? `${value}Z` : value);
+  return Number.isNaN(ms) ? undefined : ms;
+}
+
+function windowsOf(value: unknown): BalanceWindow[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, MAX_WINDOWS).map((item: unknown) => {
+    const window = record(item) ?? {};
+    const name = window["name"];
+    const usage = percentOf(window["usagePercentage"]);
+    const resetsAtMs = instantOf(window["resetsAt"]);
+    return {
+      name: typeof name === "string" ? name : "",
+      ...(usage === undefined ? {} : { usage }),
+      ...(resetsAtMs === undefined ? {} : { resetsAtMs }),
+    };
+  });
 }
 
 export class AllowanceRefusedError extends Error {
@@ -118,17 +162,17 @@ export function decideAllowance(identity: unknown, account: unknown): Balance {
       `vibe-agent: Vibe reports no pay-as-you-go setting on this account (budget.paygEnabled is ${named}), so which allowance a turn draws on cannot be established. Set the top-up state in the Mistral dashboard at admin.mistral.ai and retry.`,
     );
   }
-  const usageRaw = budget["usagePercentage"];
-  const usage =
-    typeof usageRaw === "number" && Number.isFinite(usageRaw) ? usageRaw : undefined;
+  const usage = percentOf(budget["usagePercentage"]);
   const resetRaw = budget["resetAt"];
   const reset =
     typeof resetRaw === "string" && /^\d{4}-\d{2}-\d{2}/.test(resetRaw)
       ? resetRaw.slice(0, 10)
       : undefined;
+  const windows = windowsOf(budget["windows"]);
   return {
     ...(usage === undefined ? {} : { usage }),
     ...(reset === undefined ? {} : { reset }),
+    ...(windows.length === 0 ? {} : { windows }),
     payg,
   };
 }
@@ -151,28 +195,113 @@ export async function readBalance(
   return decideAllowance(identity, account);
 }
 
+/** A spent allowance period, worded for messages. */
+export interface SpentPeriod {
+  readonly label: string;
+  readonly reset?: string;
+}
+
+function isSpent(usage: number | undefined): boolean {
+  return usage !== undefined && usage >= FULL_PERCENT;
+}
+
+/**
+ * The spent period a turn would overdraw, or undefined while every reported
+ * period has allowance left. The month wins over a shorter window: a weekly
+ * reset does not help while the month is spent.
+ */
+export function spentPeriod(balance: Balance): SpentPeriod | undefined {
+  if (isSpent(balance.usage)) {
+    return {
+      label: "Vibe subscription allowance",
+      ...(balance.reset === undefined ? {} : { reset: balance.reset }),
+    };
+  }
+  const window = balance.windows?.find((item) => isSpent(item.usage));
+  if (window === undefined) return undefined;
+  return {
+    label: window.name === "week" ? "weekly Vibe allowance" : "current Vibe allowance window",
+    ...(window.resetsAtMs === undefined
+      ? {}
+      : {
+          reset: `${new Date(window.resetsAtMs).toISOString().slice(0, 16).replace("T", " ")} UTC`,
+        }),
+  };
+}
+
+/** Whether Vibe left out a percentage, so a spent allowance could go unseen. */
+export function allowanceUnknown(balance: Balance): boolean {
+  return (
+    balance.usage === undefined ||
+    balance.windows?.some((window) => window.usage === undefined) === true
+  );
+}
+
+export const ALLOWANCE_UNKNOWN_NOTICE =
+  "Vibe did not report how much of the allowance is used; turns still run, but this provider cannot tell when they start to draw on pay-as-you-go. Check usage with /usage in the Vibe CLI.";
+
 /**
  * The pre-dispatch refusal for a spent allowance, or null when the turn
  * may run (under quota, usage unknown, or PAYG enabled by the operator).
  */
 export function allowanceRefusal(balance: Balance, allowPayg: boolean): string | null {
-  if (balance.usage === undefined || balance.usage < 100 || allowPayg) return null;
+  const spent = allowPayg ? undefined : spentPeriod(balance);
+  if (spent === undefined) return null;
   return (
-    `vibe-agent: your Vibe subscription allowance is fully spent${
-      balance.reset === undefined ? "" : ` (resets ${balance.reset})`
+    `vibe-agent: your ${spent.label} is fully spent${
+      spent.reset === undefined ? "" : ` (resets ${spent.reset})`
     }. Enable PAYG in vibe-agent.json (allowPayg: true) or wait for the reset; nothing was sent.`
   );
 }
 
-/** Whether a reading's allowance period has already reset (UTC calendar day). */
-export function allowanceResetPassed(balance: Balance, todayUtc?: string): boolean {
-  const today = todayUtc ?? new Date().toISOString().slice(0, 10);
-  return balance.reset !== undefined && balance.reset < today;
+/** Whether the month (UTC calendar day) or a spent window has already reset. */
+export function allowanceResetPassed(balance: Balance, now: Date = new Date()): boolean {
+  if (balance.reset !== undefined && balance.reset < now.toISOString().slice(0, 10)) return true;
+  return (
+    balance.windows?.some(
+      (window) =>
+        isSpent(window.usage) &&
+        window.resetsAtMs !== undefined &&
+        window.resetsAtMs <= now.getTime(),
+    ) === true
+  );
 }
 
-/** The allowance error, translated into what the user can act on. */
-export function translatedAllowanceError(balance: Balance | undefined): Error {
-  const reset = balance?.reset;
+/**
+ * Vibe's usage-limit reply inside a failed prompt. The facade wraps the
+ * JSON-RPC error and keeps it as `cause`, so both levels are checked. A plain
+ * rate limit shares the code but has no `usage_limit` reason, and stays out.
+ */
+function usageLimitReply(error: unknown): Record<string, unknown> | undefined {
+  return [record(error), record(record(error)?.["cause"])].find(
+    (reply) =>
+      reply?.["code"] === RATE_LIMITED_CODE &&
+      record(reply["data"])?.["reason"] === "usage_limit",
+  );
+}
+
+/** Whether Vibe refused a turn over the account's allowance. */
+export function isAllowanceExhausted(error: unknown): boolean {
+  return (
+    usageLimitReply(error) !== undefined ||
+    GENERIC_EXHAUSTED.test(error instanceof Error ? error.message : String(error))
+  );
+}
+
+/**
+ * The allowance error, translated into what the user can act on. Billing's
+ * own sentence is kept when Vibe forwards one: it names what ran out (the
+ * week, an admin's spending limit), which the monthly figure cannot.
+ */
+export function translatedAllowanceError(balance: Balance | undefined, error?: unknown): Error {
+  const message = usageLimitReply(error)?.["message"];
+  const sentence = typeof message === "string" ? message.replace(/\s+/g, " ").trim() : "";
+  if (sentence.length > 0 && !GENERIC_EXHAUSTED.test(sentence)) {
+    return new Error(
+      `vibe-agent: Vibe refused the turn: ${sentence.slice(0, MAX_REFUSAL_CHARS)}`,
+    );
+  }
+  const reset = (balance === undefined ? undefined : spentPeriod(balance))?.reset ?? balance?.reset;
   return new Error(
     "vibe-agent: the Vibe allowance on this account is used up, so Vibe refused the turn. Turn pay-as-you-go on for Vibe in the Mistral dashboard at admin.mistral.ai to bill the next one to your top-up credit" +
       (reset === undefined ? "." : `, or wait for the reset on ${reset}.`),

@@ -188,6 +188,9 @@ const ACCEPTANCE = new Set([
   "plan",
 ]);
 
+/** Updates that show Vibe already worked on the prompt, not just echoed it. */
+const WORK = new Set([...ACCEPTANCE].filter((kind) => kind !== "user_message_chunk"));
+
 interface TurnState {
   before: Counts | undefined;
   cumulative: Counts | undefined;
@@ -204,6 +207,7 @@ interface TurnState {
 export class UsageTracker {
   private baseline: Counts | undefined;
   private turn: TurnState | undefined;
+  private worked = false;
 
   constructor(baseline?: Counts) {
     this.baseline = baseline;
@@ -213,8 +217,14 @@ export class UsageTracker {
     return this.baseline;
   }
 
+  /** Whether Vibe worked on the newest prompt; still readable after settle. */
+  get turnWorked(): boolean {
+    return this.worked;
+  }
+
   /** Starts a turn bracketed by the current baseline. */
   beginTurn(): void {
+    this.worked = false;
     this.turn = { before: this.baseline, cumulative: undefined, context: undefined, delivered: false };
   }
 
@@ -224,6 +234,7 @@ export class UsageTracker {
     const kind = update["sessionUpdate"];
     if (typeof kind === "string" && ACCEPTANCE.has(kind) && this.turn !== undefined) {
       this.turn.delivered = true;
+      if (WORK.has(kind)) this.worked = true;
     }
     if (kind !== "usage_update") return;
     const counts = countsFromUpdate(update);

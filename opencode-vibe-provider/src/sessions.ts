@@ -61,10 +61,14 @@ import {
 } from "./attachments.js";
 import type { BridgeResult, BridgeTool } from "./bridge.js";
 import {
+  ALLOWANCE_UNKNOWN_NOTICE,
   allowanceRefusal,
   allowanceResetPassed,
+  allowanceUnknown,
   decideAllowance,
+  isAllowanceExhausted,
   readBalance,
+  spentPeriod,
   translatedAllowanceError,
   type Balance,
 } from "./billing.js";
@@ -302,7 +306,10 @@ interface LiveEntry {
   turnSignal?: AbortSignal;
   checkedModel?: string;
   balance?: Balance;
+  /** Post-turn account re-read in flight; the next gate waits for it. */
+  balanceRefresh?: Promise<void>;
   spentNoticedFor?: string;
+  allowanceUnknownNoticed?: boolean;
   idleTimer: ReturnType<typeof setTimeout> | null;
   bridge: { current: PermissionHandler | null };
   onEvent: { current: ((event: SessionUpdateEvent) => void) | null };
@@ -541,10 +548,6 @@ function errorText(error: unknown): string {
 
 function isStaleTurn(error: unknown): boolean {
   return /a turn is already running/i.test(errorText(error));
-}
-
-function isAllowanceExhausted(error: unknown): boolean {
-  return /out of vibe allowance/i.test(errorText(error));
 }
 
 function isPreAdmission(error: unknown): boolean {
@@ -2356,7 +2359,7 @@ export class SessionRegistry {
         live.tracker.settle(undefined);
         await this.handleDispatchFailure(live, error);
         live.activeTurn = undefined;
-        throw isAllowanceExhausted(error) ? translatedAllowanceError(live.balance) : error;
+        throw isAllowanceExhausted(error) ? translatedAllowanceError(live.balance, error) : error;
       }
       for (const part of converter.finishParts()) input.onPart?.(part);
       const usage = live.tracker.settle(result.usage);
@@ -2365,7 +2368,7 @@ export class SessionRegistry {
       live.activeTurn = undefined;
       this.touch(live, input.sessionID);
       await this.persistAfterSettle(live);
-      void this.followAccount(live);
+      this.refreshBalance(live);
 
       // A steered user message in the same request follows as its own prompt.
       const planned = plannedMessagesOf(input.prompt).messages;
@@ -2383,6 +2386,9 @@ export class SessionRegistry {
           usage,
         };
       }
+      // It is a new prompt, so it passes the gate on the figure after the
+      // turn above; a refusal leaves it undelivered for the next request.
+      await this.allowanceGate(live);
       const followText = fresh.map((m) => m.text).join("\n\n");
       const followFingerprints = planned.map((m) => m.fingerprint);
       const followLastText = fresh[fresh.length - 1]?.text ?? followText;
@@ -2444,6 +2450,7 @@ export class SessionRegistry {
         live.messages += 1;
         live.turnInFlight = false;
         await this.persistAfterSettle(live).catch(() => undefined);
+        this.refreshBalance(live);
         return {
           text: active.converter.text + converter.text + followConverter.text,
           content: [...active.converter.content, ...converter.content, ...followConverter.content],
@@ -2452,8 +2459,8 @@ export class SessionRegistry {
         };
       } catch (error) {
         live.tracker.settle(undefined);
-        await this.handleDispatchFailure(live, error).catch(() => undefined);
-        throw isAllowanceExhausted(error) ? translatedAllowanceError(live.balance) : error;
+        await this.handleDispatchFailure(live, error, followImages).catch(() => undefined);
+        throw isAllowanceExhausted(error) ? translatedAllowanceError(live.balance, error) : error;
       }
     } finally {
       if (signal !== undefined && abortHandler !== undefined) {
@@ -2990,7 +2997,7 @@ export class SessionRegistry {
       const postPersistStart = perf === undefined ? 0 : performance.now();
       await this.persistAfterSettle(live);
       if (perf !== undefined) perf.postSettlePersistMs += performance.now() - postPersistStart;
-      void this.followAccount(live);
+      this.refreshBalance(live);
       return settled;
     } catch (error) {
       if (
@@ -3002,7 +3009,7 @@ export class SessionRegistry {
       }
       await this.handleDispatchFailure(live, error);
       throw isAllowanceExhausted(error)
-        ? translatedAllowanceError(live.balance)
+        ? translatedAllowanceError(live.balance, error)
         : error;
     } finally {
       if (live.park === undefined) {
@@ -3085,15 +3092,29 @@ export class SessionRegistry {
   }
 
   /** Settles a failed dispatch by failure class (see header failure rules). */
-  private async handleDispatchFailure(live: LiveEntry, error: unknown): Promise<void> {
+  private async handleDispatchFailure(
+    live: LiveEntry,
+    error: unknown,
+    imagesNext: ImageRef[][] | undefined = live.activeTurn?.deliveredImagesNext,
+  ): Promise<void> {
     live.turnInFlight = false;
     if (this.disposed) {
       // disposeAll may not have snapshotted this entry yet: only proven
       // non-delivery may clear the marker.
-      if (isAllowanceExhausted(error) || isPreAdmission(error)) live.inflight = undefined;
+      if (
+        (isAllowanceExhausted(error) && !live.tracker.turnWorked) ||
+        isPreAdmission(error)
+      ) {
+        live.inflight = undefined;
+      }
       return;
     }
     if (isAllowanceExhausted(error)) {
+      // The held figure was behind, so the next gate reads a new one.
+      live.checkedModel = undefined;
+      // A limit reached partway through a turn: Vibe already worked on the
+      // prompt, and sending it again could run it twice.
+      if (live.tracker.turnWorked) this.commitInflight(live, imagesNext);
       live.inflight = undefined;
       await this.persistEntry(live).catch(() => undefined);
       return;
@@ -3110,6 +3131,25 @@ export class SessionRegistry {
     this.entries.set(live.sessionID, retired);
     await this.disposeLive(live);
     if (!this.disposed) await this.persistAll().catch(() => undefined);
+  }
+
+  /** Records the in-flight prompt as delivered when its turn failed midway. */
+  private commitInflight(live: LiveEntry, imagesNext: ImageRef[][] | undefined): void {
+    const inflight = live.inflight;
+    if (inflight === undefined) return;
+    live.journal.push({
+      covers: Math.max(
+        0,
+        inflight.deliveredFingerprints.length -
+          (inflight.seed ? 0 : live.deliveredFingerprints.length),
+      ),
+    });
+    live.deliveredFingerprints = [...inflight.deliveredFingerprints];
+    if (imagesNext !== undefined) live.deliveredImages = imagesNext;
+    live.messages = inflight.messagesBefore + 1;
+    live.behind = [];
+    live.unplaced = false;
+    live.seedPending = false;
   }
 
   /** Runtime capability, catalogue vision and an attachment store must agree. */
@@ -3559,14 +3599,17 @@ export class SessionRegistry {
 
   /**
    * Billing gate (R12): eligibility is established before the first prompt
-   * of a session and after every effective model change, from the two
-   * allowlisted ACP extension reads only. Failures refuse before dispatch;
-   * the raw responses are never logged, persisted or forwarded.
+   * of a session, after every effective model change, and again when the
+   * re-read after the last turn failed, from the two allowlisted ACP
+   * extension reads only. Failures refuse before dispatch; the raw
+   * responses are never logged, persisted or forwarded.
    */
   private async allowanceGate(live: LiveEntry, perf?: TurnPerfState): Promise<void> {
     if (this.deps.readIdentity === undefined || this.deps.readAccount === undefined) return;
     const gateStart = perf === undefined ? 0 : performance.now();
     try {
+      // The last turn's spend may still be unread; judge on the newest figure.
+      await live.balanceRefresh;
       if (live.checkedModel !== live.modelId || live.balance === undefined) {
         if (perf !== undefined) perf.allowanceCheckCount += 1;
         live.balance = await readBalance(
@@ -3576,11 +3619,10 @@ export class SessionRegistry {
         );
         live.checkedModel = live.modelId;
       }
-      const balance = live.balance;
-      if (balance.usage !== undefined && balance.usage >= 100 && this.deps.allowPayg !== true) {
-        // A reset day in the past means the period rolled over: re-read once
+      if (spentPeriod(live.balance) !== undefined && this.deps.allowPayg !== true) {
+        // A reset time in the past means the period rolled over: re-read once
         // and judge on the fresh figure; a failed re-read keeps the refusal.
-        if (allowanceResetPassed(balance)) {
+        if (allowanceResetPassed(live.balance)) {
           try {
             if (perf !== undefined) perf.allowanceCheckCount += 1;
             const account = await this.deps.readAccount(live.agent, live.vibeSessionId);
@@ -3595,9 +3637,21 @@ export class SessionRegistry {
         const refusal = allowanceRefusal(live.balance, false);
         if (refusal !== null) throw new Error(refusal);
       }
+      if (allowanceUnknown(live.balance) && live.allowanceUnknownNoticed !== true) {
+        live.allowanceUnknownNoticed = true;
+        this.deps.onNotice?.("warning", ALLOWANCE_UNKNOWN_NOTICE);
+      }
     } finally {
       if (perf !== undefined) perf.allowanceCheckMs += performance.now() - gateStart;
     }
+  }
+
+  /** Starts the post-turn account re-read the next gate waits for. */
+  private refreshBalance(live: LiveEntry): void {
+    const refresh = this.followAccount(live).finally(() => {
+      if (live.balanceRefresh === refresh) live.balanceRefresh = undefined;
+    });
+    live.balanceRefresh = refresh;
   }
 
   /** Post-turn account re-read: notices a spent allowance once per period. */
@@ -3610,20 +3664,23 @@ export class SessionRegistry {
       ]);
       const balance = decideAllowance(identity, account);
       live.balance = balance;
-      if (balance.usage !== undefined && balance.usage >= 100 && balance.payg === true) {
-        const period = balance.reset ?? "generation";
+      const spent = spentPeriod(balance);
+      if (spent !== undefined && balance.payg === true) {
+        const period = `${spent.label}:${spent.reset ?? "generation"}`;
         if (live.spentNoticedFor !== period) {
           live.spentNoticedFor = period;
           this.deps.onNotice?.(
             "warning",
             `Vibe allowance spent; turns now draw on PAYG top-up credit${
-              balance.reset === undefined ? "" : ` (resets ${balance.reset})`
+              spent.reset === undefined ? "" : ` (resets ${spent.reset})`
             }.`,
           );
         }
       }
     } catch {
-      // Best effort: the next turn's gate re-reads before dispatch.
+      // The old figure misses the last turn's spend: drop it, so the next
+      // gate reads a new one and refuses the turn if that fails too.
+      live.balance = undefined;
     }
   }
 

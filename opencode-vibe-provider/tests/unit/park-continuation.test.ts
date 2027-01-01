@@ -362,7 +362,7 @@ describe("continueParked follow-ups (C3)", () => {
 
   function makeFollowRegistry(
     stub: ReturnType<typeof makeStubCreateAgent>,
-    extra: { store?: SessionStore; attachments?: AttachmentStore } = {},
+    extra: Partial<SessionRegistryDeps> = {},
   ) {
     const registry = new SessionRegistry({
       createAgent: stub.createAgent,
@@ -445,6 +445,31 @@ describe("continueParked follow-ups (C3)", () => {
     }
 
     expect(live.onEvent.current).toBeNull();
+  });
+
+  it("holds a steered follow-up back when the parked turn spent the allowance", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["after"], holdRunTask: true });
+    let usage = 99;
+    const registry = makeFollowRegistry(stub, {
+      allowPayg: false,
+      readIdentity: async () => ({ id: "acct" }),
+      readAccount: async () => ({
+        status: "ready",
+        plan: { kind: "chat", title: "Pro" },
+        budget: { usagePercentage: usage, paygEnabled: true },
+      }),
+    });
+    const parkId = await parkFirst(stub, registry, "ses-steer-spent");
+    usage = 100;
+    stub.calls.releaseRunTask?.();
+    const steered = runInput("ses-steer-spent", continuationPromptWithSteer(parkId, "steered"));
+    await expect(registry.run(steered)).rejects.toThrow(/allowance is fully spent/);
+    expect(stub.calls.prompts).toHaveLength(1);
+    const entry = entryOf(registry, "ses-steer-spent");
+    expect(entry?.["inflight"]).toBeUndefined();
+    expect(entry?.["turnInFlight"]).toBe(false);
+    // The parked turn counts as delivered; the steered message does not.
+    expect(entry?.["deliveredFingerprints"]).toHaveLength(1);
   });
 
   it("unsubscribes the follow-up handler when aborted before dispatch", async () => {

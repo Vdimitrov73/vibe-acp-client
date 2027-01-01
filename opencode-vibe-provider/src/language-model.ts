@@ -38,7 +38,12 @@ import {
   type PermissionAssertSource,
 } from "./permission-bridge.js";
 import { MAX_IMAGES_PER_PROMPT, type AttachmentStore } from "./attachments.js";
-import { allowanceRefusal, readBalance } from "./billing.js";
+import {
+  ALLOWANCE_UNKNOWN_NOTICE,
+  allowanceRefusal,
+  allowanceUnknown,
+  readBalance,
+} from "./billing.js";
 import { resolveInstructionSources } from "./instructions.js";
 import { GENERATION_HEADER, resolveGeneration } from "./router.js";
 import {
@@ -446,6 +451,9 @@ export class VibeLanguageModel implements LanguageModelV3 {
         if (refusal !== null) {
           ephemeralOutcome = "refused";
           throw new Error(refusal);
+        }
+        if (allowanceUnknown(balance)) {
+          this.deps.onNotice?.("warning", ALLOWANCE_UNKNOWN_NOTICE);
         }
       }
       const maxTaskChars = this.deps.taskCharsForModel?.(this.modelId);

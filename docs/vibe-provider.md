@@ -421,10 +421,20 @@ either streams the install/upgrade command as the reply and spawns nothing.
   `_identity/read` + `_account/read` and fails closed unless the account
   is ready, on the subscription chat plan (not managed Team), with a
   Vibe-scoped/absent key and a decodable budget whose PAYG flag is a
-  literal boolean. At >=100% spent with `allowPayg` not enabled in
-  `vibe-agent.json` (the default), turns refuse before dispatch; with it
-  enabled they run and a once-per-period notice fires. Vibe's own
-  allowance-exhausted error is translated to dashboard/reset guidance.
+  literal boolean. When the month or a shorter window such as the week is
+  >=100% spent and `allowPayg` is not enabled in `vibe-agent.json` (the
+  default), turns refuse before dispatch; with it enabled they run and a
+  once-per-period notice fires. A missing percentage lets the turn run with
+  one warning. The account is read again after every answered turn, and the
+  next prompt (a steered follow-up included) waits for that read. If it
+  fails, the next prompt reads once more, and is refused with nothing sent
+  if that fails too, so a Mistral billing outage blocks turns until the
+  account can be read again. This applies with `allowPayg` enabled as well.
+  When Vibe itself refuses for a spent allowance, Billing's own sentence is
+  shown when Vibe forwards one, otherwise dashboard/reset guidance, and the
+  session stays usable. A prompt refused before Vibe worked on it goes out
+  again with the next message; one whose turn hit the limit partway through
+  is recorded as delivered and is not sent again.
 - **Elicitation is surface-gated (Phase 2).** When the host exposes
   `ctx.session.form`, Vibe's `ask_user_question` renders in OpenCode's own
   question dock (30-minute bound, password-format fields refused, URL

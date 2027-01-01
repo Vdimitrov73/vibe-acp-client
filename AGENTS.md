@@ -31,7 +31,7 @@ explicit decision. Non-negotiable:
   may call the ACP extension methods `_identity/read` and `_account/read`
   solely for minimum necessary account, subscription, budget and PAYG
   metadata. Raw answers are never logged, persisted or forwarded - only the
-  derived balance (usage share, reset day, PAYG flag) is held, in memory.
+  derived balance (usage shares, reset times, PAYG flag) is held, in memory.
   `scripts/audit-mandate.mjs` restricts those method names (and the budget
   field literals) to that one file in scanned sources.
 - Do not add a network server (no `listen()`, no HTTP/WebSocket). Sole

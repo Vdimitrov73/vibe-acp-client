@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type { LanguageModelV3StreamPart } from "@ai-sdk/provider";
+import { accountReaders } from "../../src/billing.js";
 import { discoverModels } from "../../src/discovery.js";
 import { VibeLanguageModel } from "../../src/language-model.js";
 import { buildCatalog } from "../../src/publish.js";
@@ -829,6 +830,46 @@ describe("vibe provider against the fake agent", () => {
     expect(
       readJsonl(eventsPath).some((event) => event["event"] === "session_prompt"),
     ).toBe(false);
+  });
+
+  it.each([
+    // Refused before any work: the message goes out again with the next one.
+    { scenario: "usage-limit", resent: true },
+    // Refused after a tool ran: sending it again could run it twice.
+    { scenario: "usage-limit-midturn", resent: false },
+  ])("continues the session after a weekly refusal over the wire: $scenario (A7)", async ({
+    scenario,
+    resent,
+  }) => {
+    const dir = project();
+    const eventsPath = join(dir, ".events.jsonl");
+    const registry = new SessionRegistry({
+      prestart: false,
+      executablePath: process.execPath,
+      agentArgs: [FAKE_AGENT, "--scenario", scenario, "--scenario", "model"],
+      env: { FAKE_AGENT_EVENTS: eventsPath, FAKE_AGENT_STATE_DIR: join(dir, "state") },
+      ...accountReaders(),
+    });
+    const user = (text: string) => ({
+      role: "user" as const,
+      content: [{ type: "text" as const, text }],
+    });
+    const input = { sessionID: "ses-limit-1", cwd: dir, modelId: "fake-model-a" };
+    try {
+      await expect(registry.run({ ...input, prompt: [user("first")] })).rejects.toThrow(
+        "vibe-agent: Vibe refused the turn: You've used your weekly Vibe budget.",
+      );
+      const next = await registry.run({ ...input, prompt: [user("first"), user("second")] });
+      expect(next.text).toBe("Hello from fake-vibe.");
+    } finally {
+      await registry.disposeAll();
+    }
+    const events = readJsonl(eventsPath);
+    const prompts = events.filter((event) => event["event"] === "session_prompt");
+    expect(prompts).toHaveLength(2);
+    expect(String(prompts[1]?.["text"]).includes("first")).toBe(resent);
+    expect(String(prompts[1]?.["text"])).toContain("second");
+    expect(events.filter((event) => event["event"] === "session_new")).toHaveLength(1);
   });
 
   it("surfaces _session/retrying as one sanitized capped line (N10)", async () => {

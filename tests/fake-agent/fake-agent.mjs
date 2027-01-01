@@ -104,6 +104,8 @@ const PROMPT_SCENARIOS = new Set([
   "prompt-stall",
   "elicit",
   "bridge-question",
+  "usage-limit",
+  "usage-limit-midturn",
 ]);
 
 // Scenarios that do not select a prompt behaviour but modify other handlers.
@@ -1387,6 +1389,27 @@ function runError(errorCode) {
   throw new RequestError(errorCode, "Rate limit exceeded for fake provider.");
 }
 
+// vibe-acp 3.2.10's weekly refusal: Billing's own sentence on the rate-limit
+// code, told apart only by `data.reason`. Later prompts run, as after a reset.
+async function runUsageLimit(ctx, sessionId, session, midTurn) {
+  session.turns += 1;
+  if (session.turns > 1) return runDefault(ctx, sessionId);
+  if (midTurn) {
+    await sendUpdate(ctx, sessionId, {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-limit-1",
+      title: "Edit src/hello.ts",
+      kind: "edit",
+      status: "completed",
+    });
+  }
+  recordEvent("usage_limit_refused", { midTurn });
+  throw new RequestError(-31001, "You've used your weekly Vibe budget. It resets on Monday.", {
+    provider: "mistral",
+    reason: "usage_limit",
+  });
+}
+
 async function runCrash(ctx, sessionId) {
   await sendUpdate(ctx, sessionId, textChunk("msg-crash-1", "about to crash"));
   logErr("crashing with process.exit(1) as requested by --scenario crash");
@@ -1812,6 +1835,10 @@ handleRequest(methods.agent.session.prompt, async (ctx) => {
       return runCancel(ctx, sessionId, session);
     case "error":
       return runError(args.errorCode);
+    case "usage-limit":
+      return runUsageLimit(ctx, sessionId, session, false);
+    case "usage-limit-midturn":
+      return runUsageLimit(ctx, sessionId, session, true);
     case "crash":
       return runCrash(ctx, sessionId);
     case "unknown-update":
