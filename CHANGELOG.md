@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format follows
   read after the previous turn and a second read fails as well. Before, it kept
   using the last known figure, which could let turns draw on pay-as-you-go. A
   Mistral billing outage therefore blocks turns until the account can be read.
+- `VIBE_HOME` now reaches `vibe-acp`. Before, the provider read model details
+  from that directory while Vibe itself kept using `~/.vibe`. If you set it,
+  sign in to Vibe there. A relative value is ignored.
 
 ### Fixed
 

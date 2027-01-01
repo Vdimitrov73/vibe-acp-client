@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -75,6 +75,19 @@ describe("stripLoadedInstructions", () => {
     const text = `${block(t.homeFile, "user rules\n")}\nkeep me`;
     const sources = resolveInstructionSources(t.cwd, undefined, envFor(t), root);
     expect(stripLoadedInstructions(text, sources)).toBe("keep me");
+  });
+
+  it("ignores a relative VIBE_HOME, which the child never receives", () => {
+    const t = tree();
+    const sources = resolveInstructionSources(
+      t.cwd,
+      undefined,
+      { VIBE_HOME: "../vibe-home" },
+      join(root, "home"),
+    );
+    expect(sources.vibeHome).toBe(join(root, "home", ".vibe"));
+    const text = `Instructions from: ${t.homeFile}\n${readFileSync(t.homeFile, "utf8")}`;
+    expect(stripLoadedInstructions(text, sources)).toBe(text);
   });
 
   it("keeps blocks whose content no longer matches the file", () => {

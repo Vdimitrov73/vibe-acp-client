@@ -81,13 +81,16 @@ and the client shows an instruction to run the official Vibe CLI setup.
   provider-specific flow. The client's auth error points at `vibe --setup`.
 - `--check` reports advertised `authMethods` but deliberately does not
   authenticate and does not read any credential.
-- This client never reads `~/.vibe`, `~/.vibe/.env`, a keyring or environment
-  secrets, and never logs them. If you set `MISTRAL_API_KEY` yourself, the child
+- This client never reads Vibe's credentials, `~/.vibe/.env`, a keyring or
+  environment secrets, and never logs them. If you set `MISTRAL_API_KEY` yourself, the child
   process can inherit it only if you explicitly configure that; the client does
   not read, copy or print it.
 - If auth succeeds in the CLI but not here, confirm the client is not being run
   with a different `HOME` (for example inside a container or a sandbox), since
   Vibe stores its auth under the user's home.
+- `VIBE_HOME` must be set for the process that starts the client (for the
+  provider, the OpenCode service), and must be an absolute path or start with
+  `~/`. A relative value is ignored and `~/.vibe` is used.
 
 ## Agent crash or unexpected disconnect
 

@@ -46,6 +46,7 @@ function providerManifest(): Record<string, unknown> {
     name: "opencode-vibe-provider",
     version: "0.3.0",
     type: "module",
+    bin: { "vibe-provider-trace": "./dist/trace-cli.js" },
     files: ["dist/", "README.md", "LICENSE", "NOTICE"],
     engines: { node: ">=22.19.0" },
     dependencies: {
@@ -113,7 +114,105 @@ function writeProvider(root: string, manifest: Record<string, unknown>): void {
   writeJson(join(root, "opencode-vibe-provider", "package.json"), manifest);
 }
 
+function writeSource(root: string, path: string, text: string): void {
+  const file = join(root, path);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${text}\n`, "utf8");
+}
+
+describe("mandate audit of Vibe home access (OD-1)", () => {
+  it("accepts the approved reads in the approved files", async () => {
+    const root = makeProject();
+    writeSource(root, "src/process/env.ts", 'return paths.join(home, ".vibe");');
+    writeSource(root, "opencode-vibe-provider/src/limits.ts", 'read(join(vibeHome, "config.toml"));');
+    writeSource(
+      root,
+      "opencode-vibe-provider/src/instructions.ts",
+      'samePath(path, join(sources.vibeHome, "AGENTS.md"));',
+    );
+    // The project's own config directory is not the Vibe home.
+    writeSource(root, "src/a.ts", "// a project `.vibe/config.toml` may pin an agent");
+    // Tests may plant decoy homes.
+    writeSource(root, "tests/unit/a.test.ts", 'mkdirSync(join(home, ".vibe"));');
+
+    const result = await runAudit(root);
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+  });
+
+  it.each([
+    ["the directory name", 'read(join(home, ".vibe", "config.toml"));'],
+    ["a path below it", "read(join(home, '.vibe/config.toml'));"],
+    ["a template path", "read(`${home}/.vibe/config.toml`);"],
+    ["the variable", 'const home = process.env["VIBE_HOME"];'],
+    ["the resolver", "const home = vibeHomeDir();"],
+  ])("rejects locating the Vibe home elsewhere through %s", async (_name, source) => {
+    const root = makeProject();
+    writeSource(root, "opencode-vibe-provider/src/store.ts", source);
+    const result = await runAudit(root);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(
+      "opencode-vibe-provider/src/store.ts:1: [vibe-home-outside-allowlist]",
+    );
+  });
+
+  it("rejects any other file in the Vibe home, even in an approved file", async () => {
+    const root = makeProject();
+    writeSource(
+      root,
+      "opencode-vibe-provider/src/limits.ts",
+      'read(join(vibeHome, "trusted_folders.toml"));\nread(join(vibeHome, name));',
+    );
+    const result = await runAudit(root);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("limits.ts:1: [vibe-home-file]");
+    expect(result.stderr).toContain("limits.ts:2: [vibe-home-file]");
+  });
+
+  it("rejects naming a Vibe credential file anywhere", async () => {
+    const root = makeProject();
+    // Joined here so this file passes the audit itself.
+    writeSource(root, "src/a.ts", `const name = "${["oidc", "tokens"].join("_")}.json";`);
+    const result = await runAudit(root);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("src/a.ts:1: [vibe-credential-file]");
+  });
+});
+
 describe("mandate audit manifests", () => {
+  it("scans the provider build scripts", async () => {
+    const root = makeProject();
+    // Joined here so this file passes the audit itself.
+    const source = `import "${["@mistral", "ai/sdk"].join("")}";`;
+    writeSource(root, "opencode-vibe-provider/scripts/build.mjs", source);
+    const result = await runAudit(root);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("opencode-vibe-provider/scripts/build.mjs:1: [mistral-sdk]");
+  });
+
+  it.each([
+    [undefined, "bin map is missing"],
+    [{}, "bin.vibe-provider-trace must point into dist/"],
+    [
+      { "vibe-provider-trace": "./src/trace-cli.ts" },
+      "bin.vibe-provider-trace must point into dist/",
+    ],
+    [
+      { "vibe-provider-trace": "./dist/../src/trace-cli.ts" },
+      "bin.vibe-provider-trace must point into dist/",
+    ],
+    [
+      { "vibe-provider-trace": "./dist/trace-cli.js", extra: "./dist/x.js" },
+      'unexpected bin entry "extra"',
+    ],
+  ])("rejects the provider bin map %j", async (bin, message) => {
+    const root = makeProject();
+    writeProvider(root, { ...providerManifest(), bin });
+    const result = await runAudit(root);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`opencode-vibe-provider/package.json: ${message}`);
+  });
+
   it("accepts the root and allowlisted public provider manifests", async () => {
     const result = await runAudit(makeProject());
 

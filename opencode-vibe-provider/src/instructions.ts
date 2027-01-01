@@ -23,7 +23,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
-import type { WorkspaceTrust } from "vibe-acp-client/vibe";
+import { vibeHomeDir, type WorkspaceTrust } from "vibe-acp-client/vibe";
 
 const HEADER_PREFIX = "Instructions from: ";
 const MAX_INSTRUCTION_BYTES = 1024 * 1024;
@@ -43,22 +43,10 @@ export function resolveInstructionSources(
 ): InstructionSources {
   return {
     cwd: resolve(cwd),
-    vibeHome: vibeHomeOf(env, home, cwd),
+    vibeHome: vibeHomeDir(env, home),
     opencodeConfig: opencodeConfigOf(env, home),
     projectTrusted: trust === "trusted",
   };
-}
-
-function vibeHomeOf(
-  env: Readonly<Record<string, string | undefined>>,
-  home: string,
-  cwd: string,
-): string {
-  const override = env["VIBE_HOME"];
-  if (override !== undefined && override.length > 0) {
-    return isAbsolute(override) ? resolve(override) : resolve(cwd, override);
-  }
-  return join(home, ".vibe");
 }
 
 /** OpenCode's global config directory (XDG on every platform). */

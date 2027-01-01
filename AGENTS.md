@@ -26,14 +26,22 @@ explicit decision. Non-negotiable:
   history storage, a session database or a plugin system.
 - Do not call Mistral APIs, import `@mistralai/*`, or add any LLM/HTTP SDK.
 - Do not read, copy, log or forward credentials: no `~/.vibe`, no `.env`, no
-  keyring (`keytar`, `libsecret`, `secret-tool`), no API-key reads. Sole
-  exception (Phase 2, R12, D2 approved): `opencode-vibe-provider/src/billing.ts`
+  keyring (`keytar`, `libsecret`, `secret-tool`), no API-key reads. Two
+  exceptions. First (Phase 2, R12, D2 approved): `opencode-vibe-provider/src/billing.ts`
   may call the ACP extension methods `_identity/read` and `_account/read`
   solely for minimum necessary account, subscription, budget and PAYG
   metadata. Raw answers are never logged, persisted or forwarded - only the
   derived balance (usage shares, reset times, PAYG flag) is held, in memory.
   `scripts/audit-mandate.mjs` restricts those method names (and the budget
-  field literals) to that one file in scanned sources.
+  field literals) to that one file in scanned sources. Second (OD-1, approved
+  2026-12-31): the provider may read `model_catalog_cache.json`,
+  `managed_config_cache.json` and `config.toml` in the Vibe home for model
+  names, context sizes and image support, and compare its `AGENTS.md` with a
+  forwarded instruction block. Nothing else in those files may be parsed,
+  logged, stored or sent. `scripts/audit-mandate.mjs` lists the files that may
+  locate the Vibe home and the names they may open;
+  `opencode-vibe-provider/tests/integration/vibe-home-secrets.test.ts` checks
+  that planted secrets do not leak.
 - Do not add a network server (no `listen()`, no HTTP/WebSocket). Sole
   exception (Phase 3, R15): the host-tool bridge's local IPC endpoint
   (Unix socket / Windows named pipe under the temp directory, no TCP) in

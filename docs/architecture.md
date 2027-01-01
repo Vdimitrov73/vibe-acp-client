@@ -26,8 +26,9 @@ client and nothing else:
 
 - no agent loop, no tool implementations, no model routing;
 - no direct calls to any Mistral API host, enforced at build time (section 10.4);
-- no reading, copying, logging or duplicating Vibe credentials (`~/.vibe`,
-  keyring, `.env`, env secrets);
+- no reading, copying, logging or duplicating Vibe credentials (keyring,
+  `.env`, env secrets, anything in `~/.vibe` except the provider's documented
+  metadata reads, section 9.3);
 - no terminal multiplexing tricks: `vibe-acp` owns the protocol session.
 
 The ACP layer (process, acp, session, state, permissions) is UI-independent and
@@ -912,10 +913,18 @@ Sources of these caps: `src/state/segments.ts:16-18`,
   or any OS secret store. `resolveConfigPaths` throws if the config tree would
   resolve inside `<home>/.vibe` (`src/config/paths.ts:147-162`).
 - Child env is an allowlist: HOME/PATH/SHELL/TERM/TMPDIR/USER/LOGNAME/LANG/LC_*/
-  TZ/XDG_* on posix, the platform shims on Windows, plus explicit overrides
-  (`src/process/env.ts:13-50`). Arbitrary parent variables are dropped, so
+  TZ/XDG_* on posix, the platform shims on Windows, `VIBE_HOME`, plus explicit
+  overrides (`src/process/env.ts`). Arbitrary parent variables are dropped, so
   secrets do not leak implicitly. Terminal children use the same allowlist and
   drop sensitive variable names.
+- `vibeHomeDir` (`src/process/env.ts`) is the one Vibe home rule: `VIBE_HOME`
+  when it is absolute (a leading `~` is expanded), else `<home>/.vibe`. The
+  child receives the same value, so the agent and the provider's metadata
+  reads cannot use different homes. A relative value is ignored for both.
+- The provider alone reads the Vibe home: `discovery.ts`/`limits.ts` take the
+  model fields of `model_catalog_cache.json`, `managed_config_cache.json` and
+  `config.toml`; `instructions.ts` compares `AGENTS.md`. The mandate audit
+  lists those locations and names and scans the source for others.
 - Auth failures are surfaced as an instruction to run the official Vibe CLI
   setup; the client never prompts for, stores or forwards a key.
 - The logger redacts secret-shaped values before serialization
@@ -931,7 +940,7 @@ Sources of these caps: `src/state/segments.ts:16-18`,
   in `scripts/audit-mandate.mjs`, (b) ESLint `no-restricted-imports` /
   `no-restricted-syntax` (Mistral SDKs, keyring modules, network modules, shell
   execution, `MISTRAL_API_KEY` reads), and (c) `npm run audit:mandate`, which
-  scans `src/`, `opencode-vibe-provider/src/`, `tests/`, `scripts/` and `bin/`
+  scans `src/`, `opencode-vibe-provider/{src,scripts}/`, `tests/`, `scripts/` and `bin/`
   and checks both package manifests and lockfiles, exiting non-zero on a hit.
 - `--check` performs the initialize handshake only: no `session/new`, no
   `session/prompt`, no authentication. Tests prove zero prompts from the fake

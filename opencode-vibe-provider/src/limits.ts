@@ -23,8 +23,7 @@
  */
 
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 
 const MAX_CATALOGUE_BYTES = 2 * 1024 * 1024;
 const MAX_CONFIG_BYTES = 1 * 1024 * 1024;
@@ -56,21 +55,13 @@ export interface ModelMetadataIndex {
   readonly byAnyId: ReadonlyMap<string, ModelMetadata>;
 }
 
-export function vibeHomeDir(
-  env: Readonly<Record<string, string | undefined>> = process.env,
-  home: string = homedir(),
-): string {
-  const override = env["VIBE_HOME"];
-  return override !== undefined && isAbsolute(override) ? override : join(home, ".vibe");
-}
-
 /** Reads all metadata sources from a Vibe home; never throws. */
-export function readModelMetadata(homeDir: string): ModelMetadataIndex {
+export function readModelMetadata(vibeHome: string): ModelMetadataIndex {
   return buildMetadataIndex(
-    parseCatalogueModels(readSmallFile(join(homeDir, "model_catalog_cache.json"), MAX_CATALOGUE_BYTES)),
+    parseCatalogueModels(readSmallFile(join(vibeHome, "model_catalog_cache.json"), MAX_CATALOGUE_BYTES)),
     [
-      ...parseManagedModels(readSmallFile(join(homeDir, "managed_config_cache.json"), MAX_CATALOGUE_BYTES)),
-      ...parseAdminModels(readSmallFile(join(homeDir, "config.toml"), MAX_CONFIG_BYTES)),
+      ...parseManagedModels(readSmallFile(join(vibeHome, "managed_config_cache.json"), MAX_CATALOGUE_BYTES)),
+      ...parseAdminModels(readSmallFile(join(vibeHome, "config.toml"), MAX_CONFIG_BYTES)),
     ],
   );
 }

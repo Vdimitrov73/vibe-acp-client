@@ -105,8 +105,8 @@ npm run check:versions -- v0.5.11
 ```
 
 `npm run audit:mandate` (`scripts/audit-mandate.mjs`) checks the root and
-provider manifests: package identity, public state, ESM, Node floor, single
-allowed root bin entry, packaged `LICENSE`/`NOTICE`, dependency allowlists,
+provider manifests: package identity, public state, ESM, Node floor, the one
+allowed bin entry of each, packaged `LICENSE`/`NOTICE`, dependency allowlists,
 and the provider's caret semver facade dependency. It also scans source, tests, scripts
 and provider source for forbidden APIs and dependency patterns.
 

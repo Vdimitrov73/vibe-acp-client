@@ -146,7 +146,8 @@ explicitly authorized. Never send a model prompt in tests or automation.
   `execFile`, `execFileSync` and shell strings are forbidden.
 - No network modules (`http`, `https`, `net`), no `listen()`, no direct Mistral
   API, no `@mistralai/*` imports, no API-key reads, no keyring or `~/.vibe`
-  access. `npm run audit:mandate` and ESLint enforce this.
+  access beyond the provider reads listed in `scripts/audit-mandate.mjs`.
+  `npm run audit:mandate` and ESLint enforce this.
 - Never write log/human text to stdout (the CLI's own `--help`/`--version`/
   `--check` reports are the only stdout writes); logs go to the file logger.
 - Respect import direction: `core` and `logging` import nothing higher;

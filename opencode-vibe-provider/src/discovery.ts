@@ -24,6 +24,7 @@ import { join, resolve } from "node:path";
 import {
   createVibeAgent,
   discoverExecutable,
+  vibeHomeDir,
   type VibeAgent,
   type VibeCoreOptions,
 } from "vibe-acp-client/vibe";
@@ -40,7 +41,6 @@ import {
 import { agentResetOptionId, thinkingOptionId } from "./prompt.js";
 import {
   readModelMetadata,
-  vibeHomeDir,
   type ModelMetadata,
   type ModelMetadataIndex,
 } from "./limits.js";

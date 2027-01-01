@@ -26,8 +26,10 @@ This project is a **pure ACP client**. It has
 
 - no agent loop and no tool implementations of its own;
 - no direct Mistral API calls (no `@mistralai/*`, no API host, no API key);
-- no credential access (never reads `~/.vibe`, a keyring, `.env` or environment
-  secrets, and never logs them);
+- no credential access (never reads a keyring, `.env` or environment secrets,
+  and never logs them). The client never opens `~/.vibe`; the OpenCode provider
+  reads only model metadata and `AGENTS.md` there (see
+  [SECURITY.md](SECURITY.md));
 - no network server and no shell string execution.
 
 Both packages are published on npm as `vibe-acp-client` (the shared facade and

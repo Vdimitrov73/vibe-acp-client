@@ -136,7 +136,8 @@ routes through this client. They do not constrain the agent's own tools.
   any location inside `<home>/.vibe` (`src/config/paths.ts`).
 - The child environment is an allowlist: HOME, PATH, SHELL, TERM, TMPDIR, USER,
   LOGNAME, LANG/LC_*, TZ and XDG_* on POSIX; the platform shims on Windows;
-  plus explicit caller overrides. Arbitrary parent variables, including
+  `VIBE_HOME` when it names an absolute directory; plus explicit caller
+  overrides. Arbitrary parent variables, including
   credential-shaped ones, are dropped. Terminal children use the same allowlist
   and additionally drop names matching `KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH`.
 - The client does not read `MISTRAL_API_KEY`, and it is not on the child
@@ -163,9 +164,10 @@ routes through this client. They do not constrain the agent's own tools.
   2. ESLint `no-restricted-imports` / `no-restricted-syntax`: Mistral SDKs,
      keyring modules, network modules, shell execution and
      `process.env.MISTRAL_API_KEY` reads;
-  3. `npm run audit:mandate`, which scans `src/`, `tests/`, `scripts/` and
-     `bin/` for forbidden hosts, SDKs, key handling, credential stores, shell
-     execution and network modules, and exits non-zero on any hit.
+  3. `npm run audit:mandate`, which scans `src/`, `tests/`, `scripts/`,
+     `bin/` and the provider's `src/` and `scripts/` for forbidden hosts, SDKs,
+     key handling, credential stores, Vibe home access outside its allowlist,
+     shell execution and network modules, and exits non-zero on any hit.
 
 ## `--check` is prompt-free
 
@@ -266,9 +268,13 @@ Never include API keys, tokens or the contents of `~/.vibe`.
   advertised to that session. OpenCode then runs the host tool under its own
   permission checks, and unadvertised or unknown names are denied.
 - Child environment: the `buildChildEnv` allowlist only, plus explicit
-  overrides. No credential-shaped variables and no `MISTRAL_API_KEY`; the
-  plugin never opens `~/.vibe`, `~/.vibe/.env`, a keyring or an OS secret
-  store.
+  overrides. No credential-shaped variables and no `MISTRAL_API_KEY`.
+- Vibe home: the plugin reads the model fields of `model_catalog_cache.json`,
+  `managed_config_cache.json` and `config.toml`, and compares `AGENTS.md` with
+  the instruction block OpenCode forwards. It parses nothing else in them and
+  never logs, stores or sends their other contents. It never opens the Vibe
+  `.env`, its token files, a keyring or an OS secret store.
+  `npm run audit:mandate` checks the source for other locations and file names.
 - Untrusted output: Vibe-authored text is sanitised and capped where it is
   logged or republished; status comes from ACP prompt results and the abort
   signal, never from a process exit code.

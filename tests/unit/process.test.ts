@@ -19,6 +19,7 @@ import type { Logger } from "../../src/core/logging.js";
 import {
   StderrCapture,
   buildChildEnv,
+  vibeHomeDir,
   discoverExecutable,
   installExitGuards,
   installReapOnlyGuard,
@@ -399,6 +400,31 @@ describe("executable discovery", () => {
 });
 
 describe("child environment", () => {
+  // The child and every reader of its model metadata must agree on the home.
+  it.each([
+    { platform: "linux", value: "/work/vibe/", child: "/work/vibe", home: "/work/vibe" },
+    { platform: "linux", value: "~/vibe", child: "/home/u/vibe", home: "/home/u/vibe" },
+    { platform: "linux", value: "~", child: "/home/u", home: "/home/u" },
+    { platform: "linux", value: "~other/vibe", child: undefined, home: "/home/u/.vibe" },
+    { platform: "linux", value: "rel/vibe", child: undefined, home: "/home/u/.vibe" },
+    { platform: "linux", value: "", child: undefined, home: "/home/u/.vibe" },
+    { platform: "linux", value: undefined, child: undefined, home: "/home/u/.vibe" },
+    { platform: "win32", value: "D:\\vibe", child: "D:\\vibe", home: "D:\\vibe" },
+    { platform: "win32", value: "~\\vibe", child: "C:\\u\\vibe", home: "C:\\u\\vibe" },
+    { platform: "win32", value: "vibe", child: undefined, home: "C:\\u\\.vibe" },
+  ] as const)("resolves VIBE_HOME=$value on $platform for child and reader", (row) => {
+    const userHome = row.platform === "win32" ? "C:\\u" : "/home/u";
+    const env = { HOME: userHome, USERPROFILE: userHome, VIBE_HOME: row.value };
+    expect(buildChildEnv({}, { env, platform: row.platform }).VIBE_HOME).toBe(row.child);
+    expect(vibeHomeDir(env, userHome, row.platform)).toBe(row.home);
+  });
+
+  it("lets an explicit override replace or remove VIBE_HOME", () => {
+    const options = { platform: "linux", env: { HOME: "/home/u", VIBE_HOME: "/a" } } as const;
+    expect(buildChildEnv({ VIBE_HOME: "/b" }, options).VIBE_HOME).toBe("/b");
+    expect(buildChildEnv({ VIBE_HOME: undefined }, options)).not.toHaveProperty("VIBE_HOME");
+  });
+
   it("passes HOME and PATH through and drops arbitrary parent secrets", () => {
     const env = buildChildEnv(
       { PATH: "/custom/bin", EXTRA_FLAG: "yes" },

@@ -64,7 +64,7 @@ export { DEFAULT_STARTUP_TIMEOUT_MS };
 // Executable discovery, re-exported so consumers can resolve auxiliary
 // binaries (the provider's bridge `node`, N5) with the same PATH +
 // known-location logic instead of open-coding their own.
-export { discoverExecutable, resolveExecutable } from "../process/index.js";
+export { discoverExecutable, resolveExecutable, vibeHomeDir } from "../process/index.js";
 export type { DiscoveryDeps } from "../process/index.js";
 export type { DiscoveryProbe, DiscoveryResult, Platform } from "../core/process.js";
 export type { ConfigOption, ConfigOptionChoice } from "../core/types.js";

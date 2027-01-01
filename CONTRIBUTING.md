@@ -50,7 +50,8 @@ cd opencode-vibe-provider && npm test
   (`~/.vibe`, `.env`, keyrings), no network server, no shell strings
   (spawn with an argument array, `shell: false`). The only exceptions are
   the documented ones in `SECURITY.md` (billing metadata reads in
-  `opencode-vibe-provider/src/billing.ts`; the local-IPC host-tools bridge,
+  `opencode-vibe-provider/src/billing.ts`; the provider's model metadata and
+  `AGENTS.md` reads in the Vibe home; the local-IPC host-tools bridge,
   off by default and file-only opt-in).
 - **No new dependencies** outside the allowlist in
   `scripts/audit-mandate.mjs` without discussion. Keep both lockfiles

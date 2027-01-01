@@ -206,7 +206,7 @@ export function promptToTask(
   const sections: string[] = [HEADER];
   if (system.length > 0) {
     const joined = system.join("\n\n");
-    // VIBE_HOME's AGENTS.md is stripped on content match alone; the project
+    // The Vibe home AGENTS.md is stripped on content match alone; the project
     // file needs proven trust, which the caller passes via `sources`.
     const stripped = resolved === undefined ? joined : stripLoadedInstructions(joined, resolved);
     if (stripped.trim().length > 0) {

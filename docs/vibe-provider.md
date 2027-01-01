@@ -486,7 +486,9 @@ so every operation arrives as a permission request OpenCode decides; the
 standalone CLI keeps the jail-guarded client handlers. The one other Vibe
 home read is the VIBE_HOME `AGENTS.md` content compared (never logged)
 when a forwarded system block matches it exactly, for the trust-gated
-instruction dedup. It spawns with an
+instruction dedup. `VIBE_HOME` applies to these reads and to every spawned
+`vibe-acp` alike when it is absolute or starts with `~/`; a relative value is
+ignored and `~/.vibe` is used. It spawns with an
 argument array and `shell: false`, bounds concurrency, and reaps every
 child on unload or call failure. The runtime is `>= 3.2.0` by default
 because model/thinking selection over `session/set_config_option` and the
