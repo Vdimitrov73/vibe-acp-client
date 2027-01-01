@@ -15,7 +15,6 @@ export type AppErrorCode =
   | "startup-timeout"
   | "protocol"
   | "auth-required"
-  | "request-cancelled"
   | "prompt-idle-timeout"
   | "config-option-rejected"
   | "not-installed"
@@ -40,7 +39,6 @@ const DEFAULT_EXIT_CODES: Readonly<Record<AppErrorCode, ExitCode>> = {
   "startup-timeout": 1,
   protocol: 1,
   "auth-required": 1,
-  "request-cancelled": 1,
   "prompt-idle-timeout": 1,
   "config-option-rejected": 1,
   "not-installed": 3,
@@ -124,12 +122,6 @@ export class AuthRequiredError extends AppError {
 export class PromptIdleTimeoutError extends AppError {
   constructor(message: string, options: Omit<AppErrorOptions, "exitCode"> = {}) {
     super({ code: "prompt-idle-timeout", message, ...options });
-  }
-}
-
-export class RequestCancelledError extends AppError {
-  constructor(message: string, options: Omit<AppErrorOptions, "exitCode"> = {}) {
-    super({ code: "request-cancelled", message, ...options });
   }
 }
 

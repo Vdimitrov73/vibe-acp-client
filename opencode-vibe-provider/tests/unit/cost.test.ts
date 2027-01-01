@@ -3,7 +3,6 @@ import {
   advance,
   apiEquiv,
   costFromUpdate,
-  formatCost,
   isFreeModel,
   NOTHING,
   readPrices,
@@ -60,9 +59,8 @@ describe("cost readings", () => {
     expect(prices.has("zero")).toBe(false);
   });
 
-  it("marks -vibe-free models and formats", () => {
+  it("marks -vibe-free models", () => {
     expect(isFreeModel("glm-5-3-vibe-free")).toBe(true);
     expect(isFreeModel("glm-5-3")).toBe(false);
-    expect(formatCost(1.234)).toBe("$1.23");
   });
 });

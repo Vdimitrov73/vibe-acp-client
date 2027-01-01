@@ -2,7 +2,8 @@
 
 `tests/live/` drives the **real** Mistral Vibe harness (`vibe-acp`) through this
 client's own production modules. It is not part of `npm test`: every run needs
-an installed, authenticated `vibe-acp`, and phases 2-3 spend model quota.
+an installed, authenticated `vibe-acp`, and phases 2, 3 and 4 each
+spend model quota (phase 4 runs on Windows only).
 
 ```sh
 node tests/live/live-verify.mjs --phase <1|2|3|4> [--vibe-acp <path>]
@@ -95,16 +96,16 @@ behavior, not terminal plumbing.
   production env allowlist (no overrides at all) and relies on the harness's own
   authentication. If vibe is not authenticated, `session/new` fails with the
   normal auth error and the phase fails.
-- **Disposable directories.** Every phase creates `/tmp/opencode/live-phaseN-*`,
-  asserts all reverse-request paths stay inside it, and removes it afterwards.
+- **Disposable directories.** Every phase creates `live-phaseN-*` in the OS temp
+  directory, asserts all reverse-request paths stay inside it, and removes it afterwards.
   Nothing in the repository or in the user's projects is touched.
 - **One prompt per billable phase.** `live-verify.mjs` wraps
   `SessionManager.prompt` and rejects any second prompt. Phase 1 additionally
   wraps both `SessionManager.prompt` and `AcpClient.request` to throw on
   `session/prompt`, so the non-billable phase cannot spend quota even if its
   logic regresses.
-- **Explicit authorization.** Phases 2 and 3 send a real model turn; run them
-  only when that spend is authorized (they also need a working model login).
+- **Explicit authorization.** Phases 2, 3 and 4 each send a real model turn;
+  run them only when that spend is authorized (they also need a working model login).
 - **Deterministic cleanup.** Every phase runs the production teardown order
   (permissions cancel-all -> session shutdown -> ACP close -> process shutdown
   ladder -> `killAllSync`), installs `installExitGuards` on SIGINT/SIGTERM/

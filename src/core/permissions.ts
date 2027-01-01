@@ -54,27 +54,3 @@ export type PermissionOutcome =
 
 /** What the UI hands back: an agent option id, or an explicit cancel. */
 export type PermissionAnswer = PermissionOptionId | "cancelled";
-
-export interface PermissionQueuedEvent {
-  readonly kind: "permissionQueued";
-  readonly permission: PendingPermission;
-}
-
-export interface PermissionAnsweredEvent {
-  readonly kind: "permissionAnswered";
-  readonly id: string;
-  readonly outcome: PermissionOutcome;
-}
-
-export interface PermissionCancelledAllEvent {
-  readonly kind: "permissionCancelledAll";
-  readonly reason: "session-cancel" | "shutdown" | "connection-lost";
-  readonly count: number;
-}
-
-export type PermissionEvent =
-  | PermissionQueuedEvent
-  | PermissionAnsweredEvent
-  | PermissionCancelledAllEvent;
-
-export type PermissionListener = (event: PermissionEvent) => void;

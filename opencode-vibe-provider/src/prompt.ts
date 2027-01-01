@@ -1,12 +1,14 @@
 /**
- * OpenCode prompt -> one Vibe task text.
+ * OpenCode prompt -> Vibe task text and images.
  *
- * A provider call carries the whole OpenCode conversation; Vibe runs its own
- * session per call, so the conversation is rendered as a bounded transcript
- * whose last user message is the current request. Reasoning parts are not
- * forwarded (thought text stays out of prompts this package builds), file
- * parts degrade to an attachment label (the facade sends text prompts only),
- * and tool calls/results render as ordinary transcript lines.
+ * A provider call carries the whole OpenCode conversation. A new or re-seeded
+ * Vibe session, and every ephemeral call, gets it as a bounded transcript
+ * whose last user message is the current request; later turns on a persistent
+ * session send only the new user messages. Reasoning parts are not forwarded
+ * (thought text stays out of prompts this package builds), and tool
+ * calls/results render as ordinary transcript lines. A file part renders as an
+ * attachment label; accepted images are also extracted so the caller can send
+ * them as ACP image blocks.
  */
 
 import type {
@@ -14,7 +16,7 @@ import type {
   LanguageModelV3Prompt,
 } from "@ai-sdk/provider";
 import { createHash } from "node:crypto";
-import type { ConfigOption, SessionUpdateEvent } from "vibe-acp-client/vibe";
+import type { ConfigOption } from "vibe-acp-client/vibe";
 import {
   ACP_IMAGE_TYPES,
   decodeImageData,
@@ -296,17 +298,6 @@ export function renderPromptSlice(
   }
   void sources;
   return lines.join("\n");
-}
-
-/** Text of an agent_message_chunk update; every other update yields null. */
-export function agentTextDelta(event: SessionUpdateEvent): string | null {
-  const update = event.update as unknown as Record<string, unknown>;
-  if (update["sessionUpdate"] !== "agent_message_chunk") return null;
-  const content = update["content"] as Record<string, unknown> | null;
-  if (content === null || typeof content !== "object") return null;
-  return content["type"] === "text" && typeof content["text"] === "string"
-    ? content["text"]
-    : null;
 }
 
 /** The `thinking` variant OpenCode selected, from providerOptions["vibe-agent"]. */

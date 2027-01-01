@@ -7,6 +7,10 @@ Final version (T20), matching the implemented client. Initial matrix: T06.
 > below are updated - both methods are implemented now. The rest of
 > this matrix is the T20 record (vibe 3.1.4 sources); other line
 > references are historical and were not refreshed.
+>
+> Correction (2027-01-01): the elicitation rows describe the current client,
+> and the SDK method names were checked against the locked 2.15.0.
+
 Sources:
 - `docs/research/vibe-harness.md` (T01) - vibe-acp behavior, cited as
   `vibe/<file>:<line>` (repo github.com/mistralai/mistral-vibe @ 3.1.4,
@@ -15,7 +19,7 @@ Sources:
 - cross-source gotchas (T03): archived at tag `archive/process-docs-pre-v0.2.0`
 - `docs/research/vibe-check-output.md` (T19) - real `--check` transcript
 
-SDK column = export from `@agentclientprotocol/sdk@2.9.1` (root export is the v1
+SDK column = export from `@agentclientprotocol/sdk@2.15.0` (root export is the v1
 stable API, `PROTOCOL_VERSION = 1`). Spec column =
 https://agentclientprotocol.com/protocol/v1/<page>.md.
 
@@ -27,15 +31,15 @@ omitted so the agent cannot send it.
 
 ### 1.1 Lifecycle: client -> agent methods
 
-| ACP feature | Spec ref | SDK support (2.9.1) | Our client support | vibe-acp behavior (repo file:line) |
+| ACP feature | Spec ref | SDK support (2.15.0) | Our client support | vibe-acp behavior (repo file:line) |
 |---|---|---|---|---|
 | initialize (protocolVersion negotiation) | /protocol/v1/initialization.md | `request(methods.agent.initialize, {protocolVersion: PROTOCOL_VERSION, clientCapabilities, clientInfo})` | implemented: sends 1, requires response 1, otherwise closes with a `ProtocolError` (`src/acp/client.ts:282-302`) | Ignores the client's version (`del protocol_version`, vibe/acp/agent.py:485) and always answers 1 (agent.py:532). Never attempt v2 |
-| initialize clientCapabilities: fs / terminal / elicitation | /protocol/v1/initialization.md#client-capabilities | typed `InitializeRequest.clientCapabilities` | implemented: advertises `fs` and `terminal` only when handlers exist; `elicitation.form` absent; `plan` absent (`src/acp/client.ts:659-675`) | Reads `fs.*` -> enables fs client tools (agent.py:690-694); `terminal: true` -> terminal tool (695-696); without `elicitation.form` interactive user-input tools are disabled (680-684, 613-617) |
+| initialize clientCapabilities: fs / terminal / elicitation | /protocol/v1/initialization.md#client-capabilities | typed `InitializeRequest.clientCapabilities` | implemented: advertises `fs`, `terminal` and `elicitation.form` only when handlers exist (`--check`: `fs` and `terminal`; the provider: `elicitation.form`); `plan` absent (`buildAdvertisedCapabilities` in `src/acp/client.ts`). If the agent refuses `initialize` with elicitation advertised, the client retries without it | Reads `fs.*` -> enables fs client tools (agent.py:690-694); `terminal: true` -> terminal tool (695-696); without `elicitation.form` interactive user-input tools are disabled (680-684, 613-617) |
 | initialize `_meta` opt-ins (browser-auth-delegated, terminal-auth) | /protocol/v1/extensibility.md | pass-through in `clientCapabilities._meta` | not sent. Auth is handled by the official CLI; the client does not implement an auth flow | `browser-auth-delegated` only if opted in; terminal `vibe-setup` only if `_meta["terminal-auth"]=true` (agent.py:488-514, vibe/acp/auth.py:168-175) |
 | initialize response: agentCapabilities | /protocol/v1/initialization.md | typed `InitializeResponse.agentCapabilities` | implemented: derives `AgentFeature` set; gates feature use (`src/acp/client.ts:698-712`) | Advertises `loadSession: true`, `promptCapabilities {audio:false, embeddedContext:true, image:true}`, `sessionCapabilities {list,fork,close}`, agentInfo (agent.py:520-538) |
 | authenticate + authMethods | /protocol/v1/authentication.md | `methods.agent.authenticate` | not implemented: auth methods are reported by `--check`, never invoked. Auth failures are surfaced as instructions to run the official Vibe CLI setup | initialize does not require auth; authMethods: `browser-auth`, optional delegated/terminal methods (agent.py:478-545; auth.py:177-184, 224-252). Unauthenticated failure appears later at session/new |
-| session/new (cwd, mcpServers, additionalDirectories) | /protocol/v1/session-setup.md#creating-a-session | `methods.agent.session.new`; high-level `buildSession` | implemented: absolute realpath cwd, `mcpServers: []`, no additional directories (`src/session/manager.ts:146-190`) | Params cwd required, mcpServers, additionalDirectories (agent.py:548-562, 618-629). Unauthenticated -> -32000 (631-636) |
-| session/prompt | /protocol/v1/prompt-turn.md | `methods.agent.session.prompt` -> `{stopReason}` | implemented: one prompt at a time; text content; returns `PromptResult` with stopReason/usage/duration (`manager.ts:191-254`) | Text/image/resource blocks; slash commands may short-circuit (agent.py:813-903). stopReason end_turn/cancelled/max_tokens/max_turn_requests/refusal |
+| session/new (cwd, mcpServers, additionalDirectories) | /protocol/v1/session-setup.md#creating-a-session | `methods.agent.session.new`; high-level `buildSession` | implemented: absolute realpath cwd, `mcpServers` empty unless the caller passes entries (the provider's host-tools bridge), no additional directories (`src/session/manager.ts:146-190`) | Params cwd required, mcpServers, additionalDirectories (agent.py:548-562, 618-629). Unauthenticated -> -32000 (631-636) |
+| session/prompt | /protocol/v1/prompt-turn.md | `methods.agent.session.prompt` -> `{stopReason}` | implemented: one prompt at a time; text and image content; returns `PromptResult` with stopReason/usage/duration (`manager.ts:191-254`) | Text/image/resource blocks; slash commands may short-circuit (agent.py:813-903). stopReason end_turn/cancelled/max_tokens/max_turn_requests/refusal |
 | session/cancel | /protocol/v1/prompt-turn.md#cancellation | `methods.agent.session.cancel` notification | implemented: sends the notification, waits up to 5 s, answers pending permissions `cancelled` (`manager.ts:255-280`) | Pending prompt resolves `cancelled` (agent.py:863-872, 1000-1006) |
 | session/load (loadSession gate, replay, unknown id) | /protocol/v1/session-setup.md#loading-sessions | `methods.agent.session.load` | implemented only when `loadSession` is advertised; replays updates into the store; -32002 and -32602 become `SessionError` (`manager.ts:306-350, 494-511`) | Pages full stored history and replays it as `session/update` before responding (agent.py:573-599, 663-669). Unknown id -> -32602 "Session not found" (637-640) |
 | session/list | /protocol/v1/session-list.md | `methods.agent.session.list` | implemented only when `sessionCapabilities.list`; `nextCursor` followed opaquely (`manager.ts:281-305`) | `cursor` ignored (`del cursor`, agent.py:1055); no server-side pagination (1052-1071) |
@@ -82,7 +86,7 @@ in the log, not in the UI.
 | Request | SDK support | Our client support | vibe-acp behavior + security rule |
 |---|---|---|---|
 | session/request_permission | `onRequest(methods.client.session.requestPermission, ...)` | implemented: interactive queue, default ask, dynamic option ids, 300 s timeout -> cancelled, cancel-all on session cancel/shutdown (`src/permissions/`). `cancelled` is a deny. A request whose `toolCall` carries only `toolCallId` (vibe 3.2.7 main-session shape) is enriched from cached `session/update` `tool_call` / `tool_call_update` details, including `_meta.tool_name` (`observeUpdate`). The provider bridge allows Vibe's gate ask for a bridged host tool (`mcp_opencode_host.<tool>`) only when `<tool>` was advertised to the session; OpenCode enforces the host tool's own permission checks | agent.py:915-923, 1527-1591 (sub-agent calls carry a full ToolCallUpdate, main-session calls only the id); options from build_permission_options (utils.py:46-121): allow_once/allow_always/allow_always_permanent/reject_once, or path-scoped allow_session_*/allow_permanent_*. Never hardcode ids |
-| elicitation/create | `onRequest(methods.client.elicitation.create, ...)` | not advertised; handler answers -32602 defensively (`src/acp/client.ts:425-437`) | form mode only if `elicitation.form`; cancelled denies (agent.py:968-997). Without the cap interactive tools are disabled (613-617, 680-684) |
+| elicitation/create | `onRequest(methods.client.elicitation.create, ...)` | implemented when the caller supplies a handler: the provider shows an OpenCode form; without a handler the capability is not advertised and a request is answered -32602 (`src/acp/client.ts`) | form mode only if `elicitation.form`; cancelled denies (agent.py:968-997). Without the cap interactive tools are disabled (613-617, 680-684) |
 | fs/read_text_file | `onRequest(methods.client.fs.readTextFile, ...)` | implemented: root jail, symlink-safe, 1 MiB cap, -32602 on rejection (`src/acp/fs.ts`) | tool_io.py:39-45 |
 | fs/write_text_file | `onRequest(methods.client.fs.writeTextFile, ...)` | implemented: root jail, parent must exist, 5 MiB cap, creates missing file | tool_io.py:50-55 |
 | terminal/create | `onRequest(methods.client.terminal.create, ...)` | implemented: argv array, `shell:false`, jailed cwd, filtered env, no PTY | tool_io.py:60-74 |
@@ -113,7 +117,7 @@ in the log, not in the UI.
 | `fs.readTextFile: true` | yes, when the fs handler exists | `src/acp/fs.ts` + `src/acp/path-guard.ts`; jail and size caps |
 | `fs.writeTextFile: true` | yes | same jail; creates missing files; never creates directories |
 | `terminal: true` | yes, when the terminal host exists | all five terminal handlers in `src/acp/terminal.ts` |
-| `elicitation: { form: {} }` | no | no form renderer; handler answers -32602 |
+| `elicitation: { form: {} }` | yes, when an elicitation handler exists (the provider, when OpenCode's form service is available; not `--check`) | `opencode-vibe-provider/src/elicitation.ts`; dropped for that child if the agent refuses it |
 | `plan: {}` | no | reducer renders plan updates if an agent sends them anyway |
 | `session.notices`, `session.compaction`, `subagents` | no | not needed for the current UI |
 | `_meta` auth opt-ins | no | authentication belongs to the official CLI |
@@ -129,7 +133,7 @@ registered handler. Omitting a capability is the primary tolerance mechanism.
 | fs/read_text_file, fs/write_text_file | Every path is re-validated at use time against the realpath root set; symlink escapes rejected; NUL/relative paths rejected; caps 1 MiB read / 5 MiB write; -32602 on rejection |
 | terminal/* | argv array with `shell:false`; cwd inside the jail; env allowlist; per-terminal output buffer; release kills and invalidates; all terminals killed on close and connection loss |
 | session/request_permission | Default ask; dangerous requests (execute/edit/write/delete/move, or session/permanent grants) are never auto-approved; timeout cancels; all pending requests answered `cancelled` on cancel/shutdown |
-| elicitation/create | Not advertised; -32602 |
+| elicitation/create | Advertised only with a handler. Form mode only; a form nobody opens is cancelled after the grace period; -32602 without a handler |
 | unknown requests | -32601; never silence (an unanswered request deadlocks the agent) |
 | session/update and extension notifications | Treated as untrusted text; sanitized before rendering; unknown methods logged and ignored |
 
@@ -192,7 +196,8 @@ registered handler. Omitting a capability is the primary tolerance mechanism.
 - P7. Auth error drift: -32000 normally, but sniff message text for
   "auth required"/"Missing API key" as well.
 - P8. Without `elicitation.form` vibe disables interactive user-input tools;
-  advertise only if forms are truly rendered (not today).
+  advertise only if forms are truly rendered (the provider does, `--check`
+  does not).
 - P9. Closed SDK update union: unknown variants are dropped by the SDK, not
   delivered; the audit-list fallback lives in the reducer.
 - P10. Auth is not enforced at initialize; failures appear at session/new or
@@ -267,5 +272,5 @@ the former `opencode-plugin/` delegate package was removed on 2026-12-12).
 Headless consumption changed no wire behavior: the same `initialize`
 handshake, the same reverse `fs/*` / `terminal/*` handlers, the same
 `session/request_permission` answers (`allow_once` or `cancelled`). The
-provider adds no ACP methods and no capabilities beyond the documented
-`_meta` thinking-level advert; see `docs/vibe-provider.md`.
+provider advertises no `fs` or `terminal` capability, and adds
+`elicitation.form` and the documented `_meta` thinking-level advert; see `docs/vibe-provider.md`.

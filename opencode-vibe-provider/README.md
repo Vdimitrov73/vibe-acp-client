@@ -14,9 +14,8 @@ discovery, limits, and internals: [`docs/vibe-provider.md`](https://github.com/V
   and CLI declare the same floor in `engines`, so one Node version serves both
   packages.
 - OpenCode **v2** with the V2 plugin API (`@opencode/plugin@^2.0.0`). The V1
-  API and any v3+ runtime are out of scope. OpenCode 2.6.6 and Mistral Vibe
-  3.2.7 are the versions last verified by actual testing; no other release is
-  claimed as tested.
+  API and any v3+ runtime are out of scope. Last tested with OpenCode 2.7.0 on
+  Linux (WSL) and 2.6.6 on Windows; no other release is claimed as tested.
 - The official Vibe CLI, installed and authenticated, providing `vibe-acp`.
   This plugin never reads or manages Vibe credentials.
 - A project directory you want the agent to work in.
@@ -300,8 +299,8 @@ window for a streaming prompt, default 300 s), `elicitationUnseenGraceMs`
 keys can be set in `vibe-agent.json` (global OpenCode config directory), which
 wins over plugin options.
 
-These keys are file-only: `binary`, `args`, `bridgeBinary`, `containment`,
-`allowPayg`, `thinking`, `thinkingByModel` and `hostTools`. Set them in the
+These keys are file-only: `binary`, `args`, `bridgeBinary`, `allowPayg`,
+`thinking`, `thinkingByModel` and `hostTools`. Set them in the
 user-global `vibe-agent.json`; passed as plugin options they are refused with a
 warning, so a cloned project cannot choose what gets executed or relax
 security. For example:
@@ -411,9 +410,11 @@ cd opencode-vibe-provider && npm test
 The suite includes unit and fake-agent integration tests plus real-host suites
 (`loading`, `form-visibility`, `elicitation-e2e`) that skip unless
 `OPENCODE_TEST_BIN` points at an OpenCode executable or `opencode` is on
-`PATH`. OpenCode 2.6.6 and Mistral Vibe 3.2.7 are the versions last verified by
-actual testing (WSL 310/310, Windows 303/303 non-PTY); no other release is
-claimed as tested. No test sends a prompt to the real harness.
+`PATH`. The last WSL run passed 512/512 on OpenCode 2.7.0. The last Windows run
+was on an older release: 303/303 non-PTY on OpenCode 2.6.6. These suites use the
+fake agent. With the real Mistral Vibe, 3.2.10 passed the `--check` handshake,
+and 3.2.7 is the last version verified beyond it. No other release is claimed as
+tested. No test sends a prompt to the real harness.
 
 Both packages need Node.js >= 22.19.0.
 

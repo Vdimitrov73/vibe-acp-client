@@ -12,7 +12,8 @@ Distribution is dual install: recommended npm plugin installation for users,
 and a Git source checkout with `npm run setup` for development. Both
 `vibe-acp-client` and `opencode-vibe-provider` are public packages; the
 provider depends on `vibe-acp-client` by caret semver (`^0.5.11`) resolved from
-the npm registry. There is no automated publish workflow. See
+the npm registry. Publishing is a job someone starts by hand, on GitHub
+(`publish.yml`) or GitLab; no push or tag publishes. See
 `docs/distribution.md`.
 
 vibe-acp-client is a pure ACP v1 client for the official Mistral Vibe

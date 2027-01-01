@@ -63,11 +63,7 @@ export interface ProcessHandle {
   kill(signal?: NodeJS.Signals): boolean;
 }
 
-/** Architecture name for the same handle; kept so later tasks can use either. */
-export type SpawnedProcess = ProcessHandle;
-
 export interface ShutdownOptions {
-  readonly cancelFlushMs?: number;
   readonly stdinEndWaitMs?: number;
   readonly termWaitMs?: number;
   readonly killWaitMs?: number;
@@ -80,17 +76,6 @@ export interface ShutdownReport {
   readonly orphansKilled: number;
   readonly durationMs: number;
   readonly pipeDrainTimedOut: boolean;
-}
-
-export type OrphanGuard =
-  | { readonly kind: "pdeathsig"; readonly signal: "SIGTERM" }
-  | { readonly kind: "win-job-object"; readonly killOnClose: true }
-  | { readonly kind: "stdin-eof"; readonly note: string };
-
-export interface OrphanGuardFactory {
-  available(platform: Platform): boolean;
-  install(pid: number, platform: Platform): OrphanGuard;
-  release(pid: number): void;
 }
 
 export interface ProcessManager {

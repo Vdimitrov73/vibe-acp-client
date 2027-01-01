@@ -73,13 +73,6 @@ export function round6(value: number): number {
   return Math.round(value * 1e6) / 1e6;
 }
 
-export function formatCost(usd: number): string {
-  if (usd > 1_000_000) return ">$1M";
-  const rounded = round6(usd);
-  if (rounded === 0 && usd > 0) return "$0.0001";
-  return `$${rounded.toFixed(2)}`;
-}
-
 function costEntry(value: unknown): Price | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const record = value as Record<string, unknown>;

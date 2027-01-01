@@ -72,7 +72,7 @@ import {
   translatedAllowanceError,
   type Balance,
 } from "./billing.js";
-import { textLines, type CompactMessage } from "./compaction.js";
+import type { CompactMessage } from "./compaction.js";
 import {
   advance,
   isFreeModel,
@@ -246,10 +246,10 @@ export interface SessionRegistryDeps {
   /** Prestart spare enabled (default true; Wave 3). */
   readonly prestart?: boolean;
   /**
-   * Host-tools advertising mode (R15): undefined/null = off (Phase 3
-   * default, D4), "auto" = every non-native host tool, array = allowlist.
+   * Host tools advertised to Vibe (R15): undefined/null = off (Phase 3
+   * default, D4), array = allowlist.
    */
-  readonly hostTools?: readonly string[] | "auto" | null;
+  readonly hostTools?: readonly string[] | null;
 }
 
 interface LiveEntry {
@@ -525,18 +525,6 @@ export function planDelivery(
     ],
     newFingerprints: fingerprints,
   };
-}
-
-/** Normalized rendered text of one user message (legacy helper for hooks). */
-export function userTextOf(content: unknown): string {
-  return textLines(content)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .join("\n");
-}
-
-export function extractUserTexts(prompt: LanguageModelV3Prompt): string[] {
-  return extractUserMessages(prompt).map((message) => message.text);
 }
 
 function plannedMessagesOf(prompt: LanguageModelV3Prompt): {
@@ -1321,17 +1309,14 @@ export class SessionRegistry {
   private advertisedToolsFor(
     tools: readonly BridgeTool[] | undefined,
   ): BridgeTool[] {
-    const mode = this.deps.hostTools;
-    if (this.deps.bridge === undefined || mode === undefined || mode === null) return [];
-    const allow = new Set(Array.isArray(mode) ? mode : []);
+    const names = this.deps.hostTools;
+    if (this.deps.bridge === undefined || names === undefined || names === null) return [];
+    const allow = new Set(names);
     const out: BridgeTool[] = [];
     for (const tool of tools ?? []) {
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(tool.name)) continue;
       if (NATIVE_TOOL_NAMES.has(tool.name)) continue;
-      if (Array.isArray(mode) && !allow.has(tool.name)) continue;
-      if (mode === "auto" && tool.name === "question" && this.deps.elicitation !== undefined) {
-        continue;
-      }
+      if (!allow.has(tool.name)) continue;
       const schema = tool.inputSchema;
       if (typeof schema !== "object" || schema === null || Array.isArray(schema)) continue;
       if ((schema as Record<string, unknown>)["type"] !== "object") continue;

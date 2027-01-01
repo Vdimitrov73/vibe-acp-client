@@ -176,17 +176,6 @@ export interface ContextUsage {
  */
 export type UsageStatus = Usage | ContextUsage;
 
-/** Per-session slice of the view state. */
-export interface SessionViewModel {
-  readonly sessionId: SessionId | null;
-  readonly title: string | null;
-  readonly conversation: ConversationView;
-  readonly toolCalls: Readonly<Record<string, ToolCallSegment>>;
-  readonly plan: readonly PlanEntry[];
-  readonly usage: UsageStatus | null;
-  readonly lastStopReason: StopReason | null;
-}
-
 export interface ViewState {
   readonly connection: {
     readonly status: ConnectionStatus;
@@ -209,10 +198,4 @@ export interface ViewState {
   readonly lastStopReason: StopReason | null;
   readonly unknownUpdates: readonly UnknownUpdateRecord[];
   readonly errors: readonly ErrorSegment[];
-}
-
-export interface UiBootstrap {
-  readonly projectDir: string;
-  readonly appName: string;
-  readonly version: string;
 }

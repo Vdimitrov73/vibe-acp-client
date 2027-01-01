@@ -39,9 +39,6 @@ export const appConfigSchema = z
 
 export type AppConfig = z.infer<typeof appConfigSchema>;
 
-/** Untrusted input shape (defaults still optional). */
-export type AppConfigInput = z.input<typeof appConfigSchema>;
-
 /** Platform directories, always outside the Vibe home directory. */
 export interface ConfigPaths {
   readonly configDir: string;

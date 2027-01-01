@@ -1,16 +1,13 @@
 /**
  * Thinking-level selection shared by discovery publishing and live sessions.
  *
- * Vibe persists a model's thinking level in shared user config, while ACP
- * advertises the levels a particular live session accepts. Selection therefore
- * clamps against the live option's advertised levels, preferring an upward
- * move to the next supported level before falling downward. Unknown labels
- * are never guessed.
+ * ACP advertises the levels a particular live session accepts, which can differ
+ * from what OpenCode requests. Selection therefore clamps against the live
+ * option's advertised levels, preferring an upward move to the next supported
+ * level before falling downward. Unknown labels are never guessed.
  */
 
 export const THINKING_RANK = ["off", "low", "medium", "high", "xhigh", "max"] as const;
-
-export type ThinkingRank = (typeof THINKING_RANK)[number];
 
 export interface ThinkingClamp {
   readonly level: string | null;

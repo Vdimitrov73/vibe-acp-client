@@ -46,9 +46,10 @@ builds. See [docs/distribution.md](docs/distribution.md).
   (`@opencode/plugin` -> `@opencode/util` -> `@effect/platform-node` -> `undici`
   8) declares it.
 - **OpenCode v2** with the V2 plugin API (`@opencode/plugin@^2.0.0`). The V1
-  plugin API and any v3+ runtime are out of scope. OpenCode 2.6.6 and Mistral
-  Vibe 3.2.7 are the versions last verified by actual testing; other releases
-  are not claimed as tested.
+  plugin API and any v3+ runtime are out of scope. Last tested with OpenCode
+  2.7.0 on Linux (WSL) and 2.6.6 on Windows; see
+  [what was run](docs/vibe-provider.md#verification). Other releases are not
+  claimed as tested.
 - The official **Vibe CLI**, installed and authenticated, providing `vibe-acp`
   (discovery checks `PATH` and the usual uv/pip install locations).
 - **Git** for the source-checkout install (not needed for the recommended npm
@@ -415,9 +416,11 @@ cd opencode-vibe-provider && npm test
 The provider suite includes unit and fake-agent integration tests plus
 real-host suites (`loading`, `form-visibility`, `elicitation-e2e`) that skip
 unless `OPENCODE_TEST_BIN` points at an OpenCode executable or `opencode` is on
-`PATH`. OpenCode 2.6.6 and Mistral Vibe 3.2.7 are the versions last verified by
-actual testing (WSL 310/310, Windows 303/303 non-PTY); no other release is
-claimed as tested. No test sends a prompt to the real harness.
+`PATH`. The last WSL run passed 512/512 on OpenCode 2.7.0. The last Windows run
+was on an older release: 303/303 non-PTY on OpenCode 2.6.6. These suites use the
+fake agent. With the real Mistral Vibe, 3.2.10 passed the `--check` handshake,
+and 3.2.7 is the last version verified beyond it. No other release is claimed as
+tested. No test sends a prompt to the real harness.
 
 ## Configuration
 
@@ -438,7 +441,7 @@ Provider options (`prestart`, `idleTimeout`, `minVersion`, `idleTimeoutMinutes`,
 `elicitationUnseenGraceMs`, `elicitationTransport`) are summarized in
 [opencode-vibe-provider/README.md](opencode-vibe-provider/README.md). The
 executable and security-sensitive settings (`binary`, `args`, `bridgeBinary`,
-`containment`, `allowPayg`, `thinking`, `thinkingByModel`, `hostTools`) are
+`allowPayg`, `thinking`, `thinkingByModel`, `hostTools`) are
 file-only, in the user-global `vibe-agent.json` under the OpenCode config
 directory, and are refused when passed as plugin options. The host-tools bridge
 is **off by default**; list individual host tools in `vibe-agent.json` to enable

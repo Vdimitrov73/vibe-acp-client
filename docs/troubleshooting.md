@@ -135,8 +135,9 @@ and usage updates reset the window, so long streaming turns are unbounded.
 
 - On expiry the client sends `session/cancel` and rejects the turn; the
   provider then applies its usual poison/re-seed recovery on the next turn.
-- Raise the window via `promptIdleTimeoutMs` in the client `config.json`,
-  or as a provider plugin option / `vibe-agent.json` key. A prompt that
+- Raise the window with `promptIdleTimeoutMs`, as a provider plugin option or
+  in `vibe-agent.json`. The same key in the client `config.json` is accepted
+  but has no effect, because the CLI never sends a prompt. A prompt that
   goes silent because the agent is waiting on a permission answer counts
   the reverse request as activity at arrival; silence beyond the window
   after that still cancels the turn (by design - a stalled agent must not
@@ -382,4 +383,5 @@ Fake-agent runs write only where you point them: `FAKE_AGENT_LOG` and
 invalid `logLevel` / `permissionPolicy` fail closed with the offending field
 path. Fix the file or delete it to fall back to defaults. `exePath` must be
 non-empty; `extraArgs` is an array of strings; timeouts are positive integers.
-(The removed renderer's legacy `tuiMode` key is accepted and ignored.)
+(The removed renderer's legacy `tuiMode` and `theme` keys are accepted and
+ignored.)

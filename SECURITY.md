@@ -238,8 +238,8 @@ Never include API keys, tokens or the contents of `~/.vibe`.
 > access. Operator documentation: `docs/vibe-provider.md`.
 
 - The settings that choose what gets executed (`binary`, `args`,
-  `bridgeBinary`) and the other security-sensitive ones (`containment`,
-  `allowPayg`, `thinking`, `thinkingByModel`, `hostTools`) are read only from
+  `bridgeBinary`) and the other security-sensitive ones (`allowPayg`,
+  `thinking`, `thinkingByModel`, `hostTools`) are read only from
   the user-global `vibe-agent.json`. Passed as plugin options, which a project
   config can supply, they are refused with a warning.
 - F2 is unchanged and never weakened: Vibe local mode runs its own builtin

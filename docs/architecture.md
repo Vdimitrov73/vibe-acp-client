@@ -52,7 +52,7 @@ only that documented interface.
 | 1 | CLI entry / args / composition | `src/cli/` (`main.ts`, `args.ts`, `check.ts`, `refresh.ts`) | argv parsing, diagnostic mode selection (`--check`), provider catalogue refresh (`--refresh-catalog`), absolute project dir, exit codes |
 | 2 | vibe-acp process manager | `src/process/` | discovery, spawn with arg arrays, stdio pipes, stderr capture, shutdown ladder, orphan guards |
 | 3 | ACP client | `src/acp/client.ts`, `src/acp/registry.ts` | SDK `client()` app, `ndJsonStream`, initialize handshake, capability ledger, typed requests/notifications, reverse-request registry |
-| 4 | Session manager | `src/session/` (`manager.ts`, `types.ts`) | `session/new`, `prompt`, `cancel`, capability-gated `load`/`list`/`close`, replay routing |
+| 4 | Session manager | `src/session/` (`manager.ts`, `types.ts`) | `session/new`, `prompt`, `cancel`, capability-gated `load`/`list`/`close`/`fork`, replay routing |
 | 5 | Filesystem methods | `src/acp/fs.ts`, `src/acp/path-guard.ts` | `fs/read_text_file`, `fs/write_text_file`, root jail, symlink-safe resolution, size caps |
 | 6 | Terminal methods | `src/acp/terminal.ts` | `terminal/create|output|wait_for_exit|kill|release`, byte-capped output, process-group kill |
 | 7 | Permission manager | `src/permissions/` | pending queue, ask-first policy, dynamic option ids, timeout deny, cancel-all |
@@ -125,7 +125,7 @@ Nothing in that archive describes current shipped code.
   |         Support/...           |   +-----------------------+------------------------+
   |  win32  %APPDATA%/...         |                           ^
   | strict zod schema: exePath,   |                           | log records
-  | extraArgs, theme, logLevel,   |                           | from every module
+  | extraArgs, logLevel,          |                           | from every module
   | permissionPolicy, timeouts,   |                           |
   | optional projectDir           |                           |
   | never opens ~/.vibe/keyring   |                           |
@@ -171,7 +171,7 @@ Nothing in that archive describes current shipped code.
 |      fs/*            -> (5)                               |             ^
 |      terminal/*      -> (6)                               |             |
 |      request_permission -> (7)                            |             |
-|      elicitation/create -> -32602 (not advertised)        |             |
+|      elicitation/create -> caller's handler, else -32602  |             |
 |      anything else    -> -32601 (never silence)           |             |
 +----+--------------------------------+--------------------+             |
      |                                |                                  |
@@ -186,8 +186,8 @@ Nothing in that archive describes current shipped code.
 | newSession(cwd absolute)     |   | terminal/create (no PTY,    |
 | prompt(text)                 |   |   argv array, cwd jailed)   |
 | cancel()                     |   | terminal/output (256 KiB    |
-| load/list/close ONLY if the  |   |   buffer, outputByteLimit)  |
-| agent advertised them        |   | terminal/wait_for_exit      |
+| load/list/close/fork ONLY if |   |   buffer, outputByteLimit)  |
+| the agent advertised them    |   | terminal/wait_for_exit      |
 | routes updates to (8)        |   | terminal/kill (group)       |
 |                              |   | terminal/release (kill +    |
 |                              |   |   invalidate, idempotent)   |
@@ -277,11 +277,15 @@ with `stopReason: "cancelled"`.
 
 ### 4.6 Teardown
 
-`quit()` resolves the app's `done` promise and runs (`src/app.ts:307-361`):
-permissions `cancelAllPending("shutdown")` -> session shutdown (gated
-`session/close`, then client close) -> process shutdown ladder -> confirm exit
-or force-kill the tree -> store marked closed -> logger flush. The ladder is
-idempotent and bounded.
+`VibeAgent.dispose()` (`src/vibe/index.ts`) runs once; later calls return the
+same promise: permissions `cancelAllPending("shutdown")`, or
+`"connection-lost"` when the connection already failed -> session shutdown
+(cancel a running turn, gated `session/close`, then client close) -> listeners
+removed -> process shutdown ladder -> confirm exit within 2 s or force-kill the
+tree -> store marked closed. A failing step is logged and the next one still
+runs. A failed startup takes the same path. `--check` has no session, so it
+closes the client and runs the same ladder itself (`src/cli/check.ts`), and the
+CLI then flushes the log.
 
 ## 5. Locked decisions
 
@@ -289,7 +293,7 @@ idempotent and bounded.
 |---|---|---|
 | Runtime | Root CLI/facade and provider Node >= 22.19.0 (one floor); ESM (`"type":"module"`, tsconfig `NodeNext`) | both packages verified on Node 22.24.0; the provider's OpenCode host SDK (`@effect/platform-node`/`undici` 8) declares >=22.19.0, which the root now matches; all runtime dependencies are ESM |
 | Distribution | Dual install: npm `opencode-vibe-provider` for users, Git checkout + `npm run setup` for developers; root `vibe-acp-client` and provider `opencode-vibe-provider` are both public; provider depends on the published root package with a caret semver range; npm `bin` -> `dist/cli/main.js` plus `bin/vibe-acp-client.js` launcher (exit 3 when build is missing) | documented in `docs/distribution.md`; single root bin `vibe-acp-client`; provider lock resolves `vibe-acp-client` from registry.npmjs.org |
-| ACP SDK | `@agentclientprotocol/sdk@^2.9.1` + root `zod@^4.6.7` (SDK peer allows `^3.25.76 || ^4.0.0`) | published 2026-11-21; `client()` API; connection classes removed in 2.x |
+| ACP SDK | `@agentclientprotocol/sdk@^2.9.1` (lockfiles pin 2.15.0) + root `zod@^4.6.7` (SDK peer allows `^3.25.76 || ^4.0.0`) | `client()` API; connection classes removed in 2.x |
 | Transport | `acp.ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout))` | no `StdioClientTransport` in 2.x; matches the SDK examples |
 | Diffs | `diff@^9` | line diffs for tool-call diff content |
 | Tests | `vitest` unit + integration, fake ACP agent in `tests/fake-agent` | fake agent gates development before any real Vibe session |
@@ -325,6 +329,7 @@ vibe-acp-client/
       main.ts                  entry, mode dispatch, version, exit codes
       args.ts                  argv parser, usage text, env override
       check.ts                 --check handshake diagnostic
+      refresh.ts               --refresh-catalog
     core/                      shared types, no I/O
       types.ts                 ids, AgentInfo, StopReason, Usage, Unsubscribe
       state.ts                 view model (section 8)
@@ -334,11 +339,11 @@ vibe-acp-client/
       logging.ts               Logger/Redactor interfaces, LogLevel
       permissions.ts           pending permission and outcome types
       process.ts               ProcessHandle, ShutdownOptions, ProcessManager
-      transport.ts             transport interface (requests/notifications)
+      transport.ts             AcpRequestOptions (signal, fixed and idle timeouts)
+      version.ts               package version
       index.ts                 barrel
     process/
       discovery.ts             config -> PATH -> known locations
-      discover.ts              re-export shim
       manager.ts               ProcessManager: resolve, spawnAgent, shutdownAll, signals
       handle.ts                one child: pipes, stderr capture, shutdown ladder
       kill.ts                  process-group kill, taskkill /T /F
@@ -354,7 +359,7 @@ vibe-acp-client/
       terminal.ts              terminal/* lifecycle, 256 KiB buffers
       index.ts                 barrel
     session/
-      manager.ts               newSession, prompt, cancel, load/list/close, shutdown
+      manager.ts               newSession, prompt, cancel, load/list/close/fork, shutdown
       types.ts                 SessionHandle, PromptResult, AuthError, SessionError
       index.ts                 barrel
     state/
@@ -370,7 +375,7 @@ vibe-acp-client/
       index.ts                 barrel
     config/
       manager.ts               config.json load/save, atomic write
-      schema.ts                client schema (adds optional projectDir; legacy tuiMode ignored)
+      schema.ts                client schema (adds optional projectDir; legacy theme/tuiMode dropped)
       paths.ts                 platform directories, ~/.vibe guard
       index.ts                 barrel
     logging/
@@ -383,18 +388,22 @@ vibe-acp-client/
     unit/                      one file per module
     integration/               flows against the fake agent
     fake-agent/                deterministic ACP v1 agent + README
+    live/                      manual checks against the real vibe-acp (phases 2-4 billable)
+  opencode-vibe-provider/      OpenCode provider plugin, own package and lockfile
   docs/
     architecture.md            this file
     acp-compatibility.md       method/capability matrix
     development.md             setup, scripts, fake-agent workflow
     troubleshooting.md         failure paths and fixes
-    archive/                   archived removed-component history
+    vibe-provider.md           provider plugin behavior and limits
+    distribution.md            install modes, versioning, publishing
     research/                  T01-T04 reports, vibe-check-output.md
     plan/                      plan and review notes
+    qa/                        manual verification records
 ```
 
-Empty `.gitkeep` placeholders remain in some directories from the initial
-layout; they carry no code.
+The history of removed components is not in the tree; it is kept at tag
+`archive/process-docs-pre-v0.2.0`.
 
 ## 7. Module interfaces (implemented surface)
 
@@ -479,9 +488,10 @@ export class AcpClient {
 
 Contract notes: advertised capabilities are exactly `fs` (read+write) and
 `terminal: true` when the handlers exist; `elicitation.form` is advertised only
-if an elicitation handler is supplied (none is today). `plan` is not
-advertised. `supports()` reads the ledger, never the agent version. Unknown
-reverse requests get `-32601`; `elicitation/create` answers `-32602` when no
+if an elicitation handler is supplied. The provider supplies one when OpenCode's
+form service is available; `--check` does not. If the agent refuses `initialize`
+because of it, the client retries without it. `plan` is not advertised.
+`supports()` reads the ledger, never the agent version. Unknown reverse requests get `-32601`; `elicitation/create` answers `-32602` when no
 handler exists. `startupTimeoutMs` bounds the `initialize` handshake (default
 45 s); the facade also bounds the whole spawn plus initialize sequence with the
 same budget, kills the hung child process tree on expiry and surfaces
@@ -500,6 +510,7 @@ export class SessionManager {
   cancel(expectedSessionId?: SessionId): void;
   list(options?: SessionListOptions): Promise<SessionListPage>;
   load(sessionId: SessionId): Promise<SessionHandle>;
+  fork(sessionId: string, messageId: string): Promise<SessionHandle>;
   close(expectedSessionId?: SessionId): Promise<void>;
   shutdown(): Promise<void>;
   getSessionId(): SessionId;
@@ -513,8 +524,8 @@ session (streaming activity resets the window). On expiry the manager sends
 `session/cancel`, runs cancel hooks, closes the store turn and rejects with
 `PromptIdleTimeoutError`; a late prompt response is ignored via the pending
 prompt's `timedOut` flag. `cwd` is resolved
-to an absolute realpath. `list`, `load` and `close` check the capability ledger
-and throw `CapabilityError` when absent. `session/load` replays history as
+to an absolute realpath. `list`, `load`, `close` and `fork` check the capability
+ledger and throw `CapabilityError` when absent. `session/load` replays history as
 `session/update`; both `-32002` and `-32602` are treated as "unknown session"
 for close/load. Auth failures (`-32000`) become `AuthError` carrying the
 official setup instruction; no credential is read. No local session database.
@@ -665,14 +676,12 @@ it. Cached entries are cleared per session on turn settlement, on
 export interface ClientConfig {
   exePath: string;             // default "vibe-acp"
   extraArgs: readonly string[];
-  theme: "auto" | "dark" | "light";
   permissionPolicy: "ask";     // only value today
   logLevel: "debug" | "info" | "warn" | "error";
   startupTimeoutMs: number;    // default 45_000
   requestTimeoutMs: number;    // default 120_000 (control requests)
   promptIdleTimeoutMs: number; // default 300_000 (session/prompt inactivity window)
-  projectDir?: string;         // optional per-user default
-  tuiMode?: "auto" | "ink" | "plain";  // optional renderer preference
+  projectDir?: string;         // accepted, not applied
 }
 
 export class ConfigManager {
@@ -689,12 +698,14 @@ export class ConfigManager {
 Contract notes: the schema is strict; unknown keys are a `ConfigError` (exit 2).
 `config.json` is written atomically with mode 0600 after validation. Paths are a
 pure function of env/platform; `resolveConfigPaths` throws if the result would
-be inside `<home>/.vibe`. No `.env` or keyring access exists. Today
-`exePath`, `extraArgs`, `permissionPolicy`, `logLevel`, `tuiMode` and the two
-timeouts affect runtime behavior; `theme` and the optional `projectDir` are
-accepted by the schema but not applied by the CLI (the positional argument or
-cwd wins). `tuiMode` (default `auto`) is stripped before the strict core schema
-and re-attached by `toAppConfig`, because the core config does not know it.
+be inside `<home>/.vibe`. No `.env` or keyring access exists. Only the CLI
+reads this file, and `--check` applies `exePath`, `extraArgs`, `logLevel` and
+`startupTimeoutMs`. `permissionPolicy`, `requestTimeoutMs`,
+`promptIdleTimeoutMs` and `projectDir` are validated but have no effect there:
+`--check` opens no session and sends no prompt, and the positional argument or
+cwd chooses the directory. The provider takes its timeouts from
+`vibe-agent.json` or its plugin options, never from this file. Legacy `theme`
+and `tuiMode` keys are dropped on load, so old files keep working.
 
 ### 7.9 Logger (component 11)
 
@@ -966,19 +977,21 @@ The current provider security boundary is described by
 - **Version.** Always send `protocolVersion: 1`. vibe-acp answers `1`. A non-1
   answer closes the connection with "agent requires ACP protocol vX"; v2 is
   never imported or requested.
-- **Advertised client capabilities (actual):** `fs.readTextFile`,
-  `fs.writeTextFile`, `terminal: true`. `elicitation.form` is absent because no
-  form renderer exists; `plan` is not advertised (the reducer still renders plan
+- **Advertised client capabilities (actual):** `--check` advertises
+  `fs.readTextFile`, `fs.writeTextFile` and `terminal: true`. The provider
+  turns those off and advertises `elicitation.form` when OpenCode's form service
+  is available. `plan` is not advertised (the reducer still renders plan
   updates if sent). `_meta` auth opt-ins (browser-auth-delegated,
   terminal-auth) are not sent.
 - **Agent features gated from the ledger:** `session.load`, `session.list`,
-  `session.resume`, `session.close`, `session.delete`,
+  `session.resume`, `session.fork`, `session.close`, `session.delete`,
   `session.additionalDirectories`, `prompt.image`, `prompt.audio`,
-  `prompt.embeddedContext`. Only load/list/close are used by the session
-  manager.
+  `prompt.embeddedContext`. The session manager uses load, list, close and
+  fork. The provider reads the image flag from the raw agent capabilities.
 - **Registered reverse handlers:** `fs/read_text_file`, `fs/write_text_file`,
   all five `terminal/*` methods, `session/request_permission`,
-  `elicitation/create` (answers `-32602`), plus notification handlers for
+  `elicitation/create` (answers `-32602` without a handler), plus notification
+  handlers for
   `session/update`, `elicitation/complete` (ignored), and `"*"` for unknown
   extension notifications (logged, never throws). Unknown requests get
   `-32601`.

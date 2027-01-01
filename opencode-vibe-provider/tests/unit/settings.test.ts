@@ -104,6 +104,14 @@ describe("readSettingsFile", () => {
     expect(bad.warnings.join(" ")).toContain("startupTimeoutMs");
   });
 
+  it("ignores the removed containment key with one warning and keeps the rest", () => {
+    const path = writeSettings(JSON.stringify({ containment: "job", allowPayg: false }));
+    const { settings, warnings } = readSettingsFile(path);
+    expect(settings).toEqual({ allowPayg: false });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('unknown key "containment"');
+  });
+
   it("defaults startupTimeoutMs to 45 s and accepts a positive value from file or plugin options", () => {
     expect(DEFAULT_STARTUP_TIMEOUT_MS).toBe(45_000);
     expect(resolveOptions({}, {}).options.startupTimeoutMs).toBe(45_000);

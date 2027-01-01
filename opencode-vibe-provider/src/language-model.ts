@@ -1,13 +1,16 @@
 /**
- * `LanguageModelV3` backed by one ephemeral vibe-acp session per call:
- * create the facade agent for the request's working directory, open a
- * session, select this model (and the requested thinking variant), run the
- * flattened prompt as one task, stream its text deltas back, then dispose.
+ * `LanguageModelV3` for one Vibe model. A call that carries an OpenCode
+ * session id runs on that session's persistent Vibe session (sessions.ts). A
+ * call without one uses an ephemeral session: create the facade agent for the
+ * request's working directory, open a session, select this model (and the
+ * requested thinking variant), run the flattened prompt as one task, stream
+ * the result back, then dispose.
  *
- * Vibe keeps its own agent loop and tools; OpenCode sees one text response
- * per call plus permission asserts relayed through the bridge. Thought text
- * is never forwarded. A placeholder model id (runtime unavailable) answers
- * with the fix-it text and spawns nothing.
+ * Vibe keeps its own agent loop and tools; OpenCode sees the text, reasoning
+ * and tool parts that stream.ts builds, plus permission asserts relayed
+ * through the bridge. Thought text is never sent back to Vibe. A placeholder
+ * model id (runtime unavailable) answers with the fix-it text and spawns
+ * nothing.
  */
 
 import { performance } from "node:perf_hooks";
@@ -617,31 +620,6 @@ export function toFinishReason(stopReason: string): LanguageModelV3FinishReason 
     default:
       return { unified: "other", raw: stopReason };
   }
-}
-
-export function toUsage(usage: PromptResult["usage"]): LanguageModelV3Usage {
-  return {
-    inputTokens: {
-      total: usage?.inputTokens,
-      noCache: usage?.inputTokens,
-      cacheRead: undefined,
-      cacheWrite: undefined,
-    },
-    outputTokens: {
-      total: usage?.outputTokens,
-      text: usage?.outputTokens,
-      reasoning: undefined,
-    },
-    ...(usage === undefined
-      ? {}
-      : {
-          raw: {
-            inputTokens: usage.inputTokens,
-            outputTokens: usage.outputTokens,
-            totalTokens: usage.totalTokens,
-          },
-        }),
-  };
 }
 
 function emptyUsage(): LanguageModelV3Usage {

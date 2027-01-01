@@ -211,13 +211,14 @@ either streams the install/upgrade command as the reply and spawns nothing.
 
 ## Limitations (vs. the reference provider)
 
-- **Thinking preferences live in shared Vibe configuration.** Vibe may
-  persist model/thinking preferences to shared user configuration. The
-  provider clamps requested levels against live advertised options and warns
-  on fallback, but this release does not isolate those preferences or
-  eliminate cross-session write races between parallel Vibe sessions. After a
-  fallback the requested and effective thinking levels may differ; the
-  effective level is not claimed unless confirmed by agent state.
+- **Older Vibe versions may share thinking preferences between sessions.**
+  Vibe 3.2.10 applies the model and thinking level to the current session only
+  (read in its source, not tested live). Earlier versions may save them to the
+  shared user configuration, where parallel sessions can overwrite each other;
+  the provider does not isolate that. It clamps requested levels against live
+  advertised options and warns on fallback. After a fallback the requested and
+  effective thinking levels may differ; the effective level is not claimed
+  unless confirmed by agent state.
 - **Sessions are persistent per OpenCode session, with a seed ceiling:**
   steady-state turns deliver only new user messages, but a first turn (or a
   re-seed after retirement/resume failure) flattens the whole conversation
@@ -275,9 +276,8 @@ either streams the install/upgrade command as the reply and spawns nothing.
   park/continuation, wake exactly-once, inbox id == carrying message
   id by direct same-run comparison, permission-ask rejection).
   Default-off remains the recorded owner decision (roadmap D4), not a
-  pending verification; wiring the `"auto"` mode is the separate N15
-  decision (D4 verified explicit-list mode live, not auto
-  advertisement). Fake-agent coverage is in the unit suites. This D4
+  pending verification. There is no automatic mode: only tools named in
+  `hostTools` are offered. Fake-agent coverage is in the unit suites. This D4
   record is distinct from F13 elicitation delivery (roadmap
   section 14).
 - **Lineage branches are native when mappable (Phase 3; boundary
@@ -379,8 +379,8 @@ either streams the install/upgrade command as the reply and spawns nothing.
   (`prestart`, `idleTimeout`,
   `minVersion`, `idleTimeoutMinutes`, `concurrency`, `startupTimeoutMs`,
   `promptIdleTimeoutMs`, `elicitationUnseenGraceMs`, `elicitationTransport`).
-  `binary`, `args`, `bridgeBinary`, `containment`,
-  `allowPayg`, `thinking`, `thinkingByModel` and `hostTools` are file-only:
+  `binary`, `args`, `bridgeBinary`, `allowPayg`,
+  `thinking`, `thinkingByModel` and `hostTools` are file-only:
   set in plugin options they are refused with a warning naming the file, so
   a cloned project cannot choose what gets executed or relax them. `thinking`/`thinkingByModel` set the
   published default variant; an unadvertised level is clamped to the nearest
@@ -394,8 +394,7 @@ either streams the install/upgrade command as the reply and spawns nothing.
   after fallback, and the effective level is not assumed unless agent state
   confirms it. `allowPayg` gates PAYG draw (Phase 2,
   default false - see Trust boundary); `hostTools` as a name list enables
-  the Phase 3 bridge for exactly those tools (absent/null = off);
-  `containment` is decoded and reserved, no effect yet.
+  the Phase 3 bridge for exactly those tools (absent/null = off).
 - **Durable sessions (Phase 2).** Delivery lineage (canonical prompt
   fingerprints = SHA-256 over rendered text + ordered image identities),
   journal counts, inflight markers, usage baselines, spend and titles
@@ -519,5 +518,12 @@ The loading suite boots the installed OpenCode binary against the fake agent
 (`--scenario model`) and proves provider `vibe-agent` plus both fake models
 are published. No test sends a prompt to the real harness.
 
-Verified against OpenCode 2.6.6 and Mistral Vibe 3.2.7: WSL full provider suite
-310/310, Windows 303/303 non-PTY (the POSIX pty tests skip on `win32`).
+Last runs, all with the fake agent:
+
+| Host | OpenCode | Full provider suite | When |
+|---|---|---|---|
+| WSL | 2.7.0 | 512/512 | 2027-01-01 |
+| Windows | 2.6.6 | 303/303 non-PTY (the POSIX pty tests skip on `win32`) | release 0.5.5, not rerun since |
+
+With the real Mistral Vibe, 3.2.10 passed the `--check` handshake on WSL;
+3.2.7 is the last version verified beyond the handshake.

@@ -7,10 +7,10 @@
  * `~/.config/opencode`). The file wins over plugin options for shared keys.
  * A small set of keys is file-only and is refused (with a warning naming the
  * file) when it appears in plugin options, because a cloned project's
- * `opencode.json` must not choose what gets executed, relax containment,
- * spend money, enable the host-tools bridge, or silently override the user's
- * effort defaults: `binary`, `args`, `bridgeBinary`, `containment`,
- * `allowPayg`, `thinking`, `thinkingByModel`, `hostTools`.
+ * `opencode.json` must not choose what gets executed, spend money, enable the
+ * host-tools bridge, or silently override the user's effort defaults:
+ * `binary`, `args`, `bridgeBinary`, `allowPayg`, `thinking`,
+ * `thinkingByModel`, `hostTools`.
  * Decoding never throws: an unreadable file,
  * an unknown key, or a value that does not fit its key is ignored with one
  * warning naming what was left out; the rest still applies.
@@ -43,7 +43,6 @@ const FILE_ONLY_KEYS = [
   "binary",
   "args",
   "bridgeBinary",
-  "containment",
   "allowPayg",
   "thinking",
   "thinkingByModel",
@@ -65,7 +64,6 @@ export interface FileSettings {
   readonly promptIdleTimeoutMs?: number;
   readonly elicitationUnseenGraceMs?: number;
   readonly elicitationTransport?: "loopback" | "plugin";
-  readonly containment?: string;
   readonly allowPayg?: boolean;
   readonly thinking?: string | null;
   readonly thinkingByModel?: Readonly<Record<string, string | null>>;
@@ -88,7 +86,6 @@ export interface ResolvedOptions {
   readonly elicitationUnseenGraceMs?: number;
   /** Elicitation transport: loopback HTTP (default, live-visible) or plugin fallback. */
   readonly elicitationTransport?: "loopback" | "plugin";
-  readonly containment?: string;
   readonly allowPayg?: boolean;
   readonly thinking?: string | null;
   readonly thinkingByModel?: Readonly<Record<string, string | null>>;
@@ -235,11 +232,6 @@ function decodeSettings(
       );
     }
   }
-  const containment = record["containment"];
-  if (containment !== undefined) {
-    if (containment === "job" || containment === "taskkill") out["containment"] = containment;
-    else warnings.push(`${source}: "containment" must be "job" or "taskkill" and is ignored`);
-  }
   const allowPayg = record["allowPayg"];
   if (allowPayg !== undefined) {
     if (typeof allowPayg === "boolean") out["allowPayg"] = allowPayg;
@@ -383,7 +375,6 @@ export function resolveOptions(
             elicitationTransport: pick(file.elicitationTransport, plugin.elicitationTransport),
           }
         : {},
-      ...(file.containment === undefined ? {} : { containment: file.containment }),
       ...(file.allowPayg === undefined ? {} : { allowPayg: file.allowPayg }),
       ...(file.thinking === undefined ? {} : { thinking: file.thinking }),
       ...(file.thinkingByModel === undefined ? {} : { thinkingByModel: file.thinkingByModel }),

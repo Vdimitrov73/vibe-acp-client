@@ -2,8 +2,8 @@
  * Client config file schema (task T17, docs/architecture.md 7.8).
  *
  * The canonical schema lives in src/core/config.ts (exePath, extraArgs,
- * permissionPolicy, logLevel, timeouts); this module adds the per-user
- * preference: an optional default project directory. Everything else is
+ * permissionPolicy, logLevel, timeouts); this module adds an optional project
+ * directory, which the CLI accepts but does not apply. Everything else is
  * inherited verbatim, including strict mode, so unknown keys stay a hard
  * validation error. Legacy `tuiMode`/`theme` keys (interactive TUI removed)
  * are accepted and ignored so older config files keep loading.
@@ -15,7 +15,7 @@ import { ConfigError } from "../core/errors.js";
 
 export const clientConfigSchema = appConfigSchema
   .extend({
-    /** Default directory to run in when the CLI is invoked without one. */
+    /** Accepted but not applied: the CLI runs in its argument or the cwd. */
     projectDir: z.string().trim().min(1).optional(),
   })
   .strict();

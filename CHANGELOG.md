@@ -16,6 +16,11 @@ All notable changes to this project are documented here. The format follows
   from that directory while Vibe itself kept using `~/.vibe`. If you set it,
   sign in to Vibe there. A relative value is ignored.
 
+### Removed
+
+- The `containment` key in `vibe-agent.json`, which never had any effect. A file
+  that still contains it keeps working, with an "unknown key" warning.
+
 ### Fixed
 
 - The provider now honours the weekly Vibe allowance. It read only the monthly
@@ -51,6 +56,11 @@ All notable changes to this project are documented here. The format follows
   instead of deleting OpenCode's plugin cache. The npm README has its own update
   section, and troubleshooting covers `Plugin is not configured`, restarting a
   service that systemd runs, and the corrected path for checking cached versions.
+- To allow longer silent turns, set `promptIdleTimeoutMs` as a provider option or
+  in `vibe-agent.json`. Troubleshooting wrongly named the client `config.json`,
+  where the key has no effect.
+- The tested versions, the ACP compatibility matrix, the architecture document
+  and the live-check notes now describe the current code.
 
 ## [0.5.11] - 2026-12-31
 

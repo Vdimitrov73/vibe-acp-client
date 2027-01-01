@@ -19,7 +19,6 @@ import { RequestError } from "@agentclientprotocol/sdk";
 import {
   assertReadable,
   assertWritable,
-  buildRootSet,
   DIRECTORY_NOT_SUPPORTED_MESSAGE,
   FILE_NOT_FOUND_MESSAGE,
   INVALID_PARAMS,
@@ -38,34 +37,6 @@ export interface FsMethodsOptions {
   readonly rootSet: RootSet;
   readonly maxReadBytes?: number;
   readonly maxWriteBytes?: number;
-}
-
-export interface ProjectFsOptions {
-  readonly projectRoot: string;
-  readonly additionalDirectories?: readonly string[];
-  readonly platform?: NodeJS.Platform;
-  readonly maxReadBytes?: number;
-  readonly maxWriteBytes?: number;
-}
-
-/** Builds the jail from a project root and returns ready-to-register handlers. */
-export async function createFsMethodsForProject(
-  options: ProjectFsOptions,
-): Promise<FsMethods> {
-  const rootSet = await buildRootSet(
-    {
-      cwd: options.projectRoot,
-      ...(options.additionalDirectories === undefined
-        ? {}
-        : { additionalDirectories: options.additionalDirectories }),
-    },
-    options.platform === undefined ? {} : { platform: options.platform },
-  );
-  return createFsMethods({
-    rootSet,
-    ...(options.maxReadBytes === undefined ? {} : { maxReadBytes: options.maxReadBytes }),
-    ...(options.maxWriteBytes === undefined ? {} : { maxWriteBytes: options.maxWriteBytes }),
-  });
 }
 
 export function createFsMethods(options: FsMethodsOptions): FsMethods {
