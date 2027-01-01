@@ -237,7 +237,7 @@ export class VibeLanguageModel implements LanguageModelV3 {
     const cwd = headers[CWD_HEADER] ?? process.cwd();
     const perfEnabled = this.deps.trace?.perfEnabled === true;
     const startedAt = perfEnabled ? performance.now() : 0;
-    const release = await this.deps.semaphore.acquire();
+    const release = await this.deps.semaphore.acquire(signal);
     const semaphoreWaitMs = perfEnabled ? performance.now() - startedAt : 0;
     let agent: VibeAgent | null = null;
     let untrack: (() => void) | null = null;

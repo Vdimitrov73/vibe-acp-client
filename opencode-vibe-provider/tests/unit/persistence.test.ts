@@ -541,6 +541,34 @@ describe("image forwarding (R13)", () => {
   });
 });
 
+describe("damaged rows on disk (C2)", () => {
+  it("blocks only the session whose delivery is uncertain", async () => {
+    const path = join(tempDir(), "sessions.json");
+    writeFileSync(
+      path,
+      JSON.stringify([
+        savedRow("ses-good"),
+        { ...savedRow("ses-journal"), journal: null },
+        { ...savedRow("ses-marker"), inflight: {} },
+      ]),
+    );
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const registry = registryOn(new FileSessionStore(path), {}, stub);
+    for (const id of ["ses-good", "ses-journal", "ses-new"]) {
+      expect((await registry.run(input(id, textPrompt("go")))).text).toBe("ok");
+    }
+    await expect(registry.run(input("ses-marker", textPrompt("go")))).rejects.toThrow(
+      /could not be proven/,
+    );
+    expect(stub.calls.prompts).toHaveLength(3);
+    await registry.disposeAll();
+
+    // The refusal is still on disk for the next start.
+    const again = new FileSessionStore(path).load();
+    expect(again.find((row) => row.sessionID === "ses-marker")?.stale).toBe(true);
+  });
+});
+
 describe("shutdown during an active turn", () => {
   const sessionID = "ses-mid";
   const request = () => input(sessionID, textPrompt("deploy it"));

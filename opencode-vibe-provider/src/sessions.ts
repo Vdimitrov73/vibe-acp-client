@@ -536,10 +536,14 @@ function plannedMessagesOf(prompt: LanguageModelV3Prompt): {
   };
 }
 
+/** The JSON-RPC code of a failure; the facade keeps the agent's error as `cause`. */
 function errorCode(error: unknown): number | undefined {
-  if (typeof error !== "object" || error === null) return undefined;
-  const code = (error as { readonly code?: unknown }).code;
-  return typeof code === "number" ? code : undefined;
+  for (const item of [error, error instanceof Error ? error.cause : undefined]) {
+    if (typeof item !== "object" || item === null) continue;
+    const code = (item as { readonly code?: unknown }).code;
+    if (typeof code === "number") return code;
+  }
+  return undefined;
 }
 
 function errorText(error: unknown): string {
@@ -550,9 +554,20 @@ function isStaleTurn(error: unknown): boolean {
   return /a turn is already running/i.test(errorText(error));
 }
 
-function isPreAdmission(error: unknown): boolean {
+/**
+ * Whether Vibe turned the prompt away before running it. A rejection code
+ * proves nothing once Vibe has worked on the prompt.
+ */
+function isPreAdmission(error: unknown, worked: boolean): boolean {
   const code = errorCode(error);
-  return (code !== undefined && PRE_ADMISSION_CODES.has(code)) || isStaleTurn(error);
+  return (
+    (!worked && code !== undefined && PRE_ADMISSION_CODES.has(code)) || isStaleTurn(error)
+  );
+}
+
+/** Vibe's `-32602` for a session id its process does not know. */
+function isSessionGone(error: unknown): boolean {
+  return /session not found/i.test(errorText(error));
 }
 
 function delay(ms: number): Promise<void> {
@@ -2779,7 +2794,10 @@ export class SessionRegistry {
     const seedNow = live.seedPending;
     if (!seedNow && !plan.seed && plan.mirrorHash !== undefined) {
       await this.mirror(live, input.signal);
+      if (isSignalAborted(input.signal)) throw abortErrorOf(input.signal as AbortSignal);
       live.mirroredHash = plan.mirrorHash;
+      // Compacting is a model call too: judge this turn on the spend after it.
+      await this.allowanceGate(live, perf);
     }
 
     // Build the delivery: seed text or incremental units, plus image
@@ -3103,7 +3121,7 @@ export class SessionRegistry {
       // non-delivery may clear the marker.
       if (
         (isAllowanceExhausted(error) && !live.tracker.turnWorked) ||
-        isPreAdmission(error)
+        isPreAdmission(error, live.tracker.turnWorked)
       ) {
         live.inflight = undefined;
       }
@@ -3119,10 +3137,14 @@ export class SessionRegistry {
       await this.persistEntry(live).catch(() => undefined);
       return;
     }
-    if (isPreAdmission(error)) {
+    if (isPreAdmission(error, live.tracker.turnWorked)) {
       live.inflight = undefined;
-      await this.persistEntry(live).catch(() => undefined);
-      return;
+      // A child that lost the session would refuse every later prompt too:
+      // fall through and retire it, so the next turn opens the session again.
+      if (!isSessionGone(error)) {
+        await this.persistEntry(live).catch(() => undefined);
+        return;
+      }
     }
     // Unknown outcome: keep the marker, retire the child. The next turn
     // must prove delivery against a replay before sending anything.
@@ -3690,9 +3712,17 @@ export class SessionRegistry {
       await live.agent.runTask(COMPACT_COMMAND, {
         ...(signal === undefined ? {} : { signal }),
       });
-    } catch {
-      // A refused mirror costs the mirror, not the turn.
+    } catch (error) {
+      // A refused mirror costs the mirror, not the turn. It is not tried again
+      // for this checkpoint, because every attempt may be billed.
+      if (!isSignalAborted(signal)) {
+        this.deps.onNotice?.(
+          "warning",
+          `Vibe could not compact its session after OpenCode compacted the conversation, so the turn continues on Vibe's longer context (${errorText(error).replace(/\s+/g, " ").slice(0, 200)}).`,
+        );
+      }
     }
+    this.refreshBalance(live);
   }
 
   private stateOf(entry: Entry | undefined): DeliveryState {

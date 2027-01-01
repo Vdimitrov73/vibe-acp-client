@@ -391,6 +391,90 @@ describe("FileSessionStore bounds and validation", () => {
   });
 });
 
+describe("damaged session rows (C2)", () => {
+  const FULL: SessionRow = {
+    ...row("ses-full"),
+    workspaceTrust: "trusted",
+    thinking: "high",
+    deliveredFingerprints: ["f"],
+    deliveredImages: [[{ sha256: "a".repeat(64), mediaType: "image/png", bytes: 1 }]],
+    messages: 1,
+    baseline: { input: 1, output: 2 },
+    spend: { usd: 0.5, reading: 0.5 },
+    title: "t",
+    claimedTitle: "c",
+    journal: [{ id: "m1", covers: 1 }, { covers: 0 }],
+    foreign: ["x"],
+    pendingWakes: ["w1"],
+    committedWakes: ["w2"],
+    pendingForkCut: 1,
+    pendingRevertCut: 0,
+    updatedAt: 5,
+  };
+
+  function loaded(rows: readonly unknown[]): SessionRow[] {
+    const path = join(tempDir(), "sessions.json");
+    writeFileSync(path, JSON.stringify(rows));
+    return new FileSessionStore(path).load();
+  }
+
+  it("loads a row with every field unchanged", () => {
+    const inflight = { ...FULL, sessionID: "ses-inflight", inflight: INFLIGHT, updatedAt: 6 };
+    const stale = { ...FULL, sessionID: "ses-stale", stale: true, updatedAt: 7 };
+    expect(loaded([FULL, inflight, stale])).toEqual([FULL, inflight, stale]);
+  });
+
+  it.each([
+    ["workspaceTrust", "yes"],
+    ["baseline", { input: "1" }],
+    ["spend", 3],
+    ["title", 7],
+    ["claimedTitle", null],
+    ["journal", null],
+    ["journal", [{ covers: -1 }]],
+    ["foreign", 5],
+    ["pendingWakes", [1]],
+    ["committedWakes", {}],
+    ["updatedAt", "now"],
+  ])("keeps the session and leaves out a damaged %s (%j)", (field, value) => {
+    const expected: Record<string, unknown> = { ...FULL };
+    delete expected[field];
+    expect(loaded([{ ...FULL, [field]: value }])).toEqual([expected]);
+  });
+
+  it.each([
+    ["cwd", undefined],
+    ["modelId", 1],
+    ["thinking", 1],
+    ["messages", "1"],
+    ["deliveredFingerprints", [1]],
+    ["pendingRevertCut", -1],
+  ])("drops only the row whose %s is damaged (%j)", (field, value) => {
+    expect(ids(loaded([{ ...FULL, [field]: value }, row("ses-good")]))).toEqual(["ses-good"]);
+  });
+
+  it.each([
+    ["an empty marker", { inflight: {} }],
+    ["a null marker", { inflight: null }],
+    ["a marker with a bad count", { inflight: { ...INFLIGHT, messagesBefore: "0" } }],
+    ["a damaged stale flag", { stale: "yes" }],
+  ])("refuses the session instead of forgetting a delivery: %s", (_name, damage) => {
+    const [only] = loaded([{ ...FULL, ...damage }]);
+    expect(only).toEqual({ ...FULL, stale: true });
+  });
+
+  it("keeps a refused row when an unproven delivery sits in an otherwise damaged row", () => {
+    const rows = loaded([
+      { ...FULL, deliveredFingerprints: null, inflight: INFLIGHT },
+      row("ses-good"),
+    ]);
+    expect(ids(rows)).toEqual(["ses-full", "ses-good"]);
+    const kept = rows.find((entry) => entry.sessionID === "ses-full");
+    expect(kept).toMatchObject({ stale: true, deliveredFingerprints: [], updatedAt: 5 });
+    expect(kept?.inflight).toBeUndefined();
+  });
+});
+
 const INFLIGHT = {
   deliveredFingerprints: ["f"],
   imageRefs: [],

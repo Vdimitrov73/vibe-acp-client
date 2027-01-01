@@ -872,6 +872,32 @@ describe("vibe provider against the fake agent", () => {
     expect(events.filter((event) => event["event"] === "session_new")).toHaveLength(1);
   });
 
+  it("does not lock the session after Vibe rejects a prompt as invalid (-32602)", async () => {
+    const dir = project();
+    const eventsPath = join(dir, ".events.jsonl");
+    const registry = new SessionRegistry({
+      prestart: false,
+      executablePath: process.execPath,
+      agentArgs: [FAKE_AGENT, "--scenario", "error", "--error-code", "-32602", "--scenario", "model"],
+      env: { FAKE_AGENT_EVENTS: eventsPath, FAKE_AGENT_STATE_DIR: join(dir, "state") },
+    });
+    const input = { sessionID: "ses-invalid-1", cwd: dir, modelId: "fake-model-a" };
+    try {
+      for (const texts of [["first"], ["first", "second"]]) {
+        const prompt = texts.map((text) => ({
+          role: "user" as const,
+          content: [{ type: "text" as const, text }],
+        }));
+        await expect(registry.run({ ...input, prompt })).rejects.toThrow(/session\/prompt rejected/);
+      }
+    } finally {
+      await registry.disposeAll();
+    }
+    const events = readJsonl(eventsPath);
+    expect(events.filter((event) => event["event"] === "session_prompt")).toHaveLength(2);
+    expect(events.filter((event) => event["event"] === "child_start")).toHaveLength(1);
+  });
+
   it("surfaces _session/retrying as one sanitized capped line (N10)", async () => {
     const dir = project();
     const eventsPath = join(dir, ".events.jsonl");

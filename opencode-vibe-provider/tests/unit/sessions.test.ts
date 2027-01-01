@@ -10,6 +10,7 @@ import { fingerprintOf } from "../../src/prompt.js";
 import {
   SessionRegistry,
   planDelivery,
+  type SessionRegistryDeps,
   type SessionRunInput,
 } from "../../src/sessions.js";
 import { MemorySessionStore, type SessionStore } from "../../src/store.js";
@@ -158,6 +159,168 @@ describe("SessionRegistry", () => {
     await registry.run(runInput("ses-1", [checkpoint, "next", "more"]));
     expect(stub.calls.prompts.filter((prompt) => prompt === "/compact")).toHaveLength(1);
     expect(stub.calls.creates).toBe(1);
+  });
+
+  describe("failed compaction mirror (C1)", () => {
+    const checkpoint = "<conversation-checkpoint>\n<summary>sum</summary>";
+    const compactions = (stub: ReturnType<typeof makeStubCreateAgent>) =>
+      stub.calls.prompts.filter((prompt) => prompt === "/compact");
+
+    /** A registry with one answered turn, ready for a checkpoint turn. */
+    async function compactedRegistry(
+      stub: ReturnType<typeof makeStubCreateAgent>,
+      extra: Partial<SessionRegistryDeps> = {},
+    ) {
+      const notices: string[] = [];
+      const registry = new SessionRegistry({
+        createAgent: stub.createAgent,
+        idleTimeoutMs: 0,
+        prestart: false,
+        onNotice: (_level, message) => notices.push(message),
+        ...extra,
+      });
+      registries.push(registry);
+      await registry.run(runInput("ses-1", ["first"]));
+      registry.observeCompaction("ses-1", [
+        { role: "user", content: [{ type: "text", text: "first" }] },
+      ]);
+      return { registry, notices };
+    }
+
+    it("warns once, still sends the message, and does not compact again", async () => {
+      const stub = makeStubCreateAgent({
+        chunks: ["ok"],
+        onPrompt: (text) => {
+          if (text === "/compact") throw new Error("compaction\nfailed");
+        },
+      });
+      const { registry, notices } = await compactedRegistry(stub);
+      expect((await registry.run(runInput("ses-1", [checkpoint, "next"]))).text).toBe("ok");
+      await registry.run(runInput("ses-1", [checkpoint, "next", "more"]));
+      expect(compactions(stub)).toHaveLength(1);
+      expect(stub.calls.prompts.at(-1)).toContain("more");
+      expect(notices).toEqual([expect.stringContaining("(compaction failed)")]);
+    });
+
+    it("compacts on the next turn when the user aborted it", async () => {
+      const abort = new AbortController();
+      const stub = makeStubCreateAgent({
+        chunks: ["ok"],
+        onPrompt: (text) => {
+          if (text !== "/compact" || abort.signal.aborted) return;
+          abort.abort();
+          throw new Error("cancelled");
+        },
+      });
+      const { registry, notices } = await compactedRegistry(stub);
+      await expect(
+        registry.run(runInput("ses-1", [checkpoint, "next"], { signal: abort.signal })),
+      ).rejects.toThrow(/abort/i);
+      expect(stub.calls.prompts).toHaveLength(2);
+      expect(notices).toEqual([]);
+
+      await registry.run(runInput("ses-1", [checkpoint, "next"]));
+      expect(compactions(stub)).toHaveLength(2);
+      expect(stub.calls.prompts.at(-1)).toContain("next");
+      expect(stub.calls.creates).toBe(1);
+    });
+
+    it.each([
+      ["a finished", false],
+      ["an aborted", true],
+    ])("counts the spend of %s compaction before the message goes out", async (_name, aborted) => {
+      let usage = 99;
+      const abort = new AbortController();
+      const stub = makeStubCreateAgent({
+        chunks: ["ok"],
+        onPrompt: (text) => {
+          if (text !== "/compact") return;
+          usage = 100;
+          if (!aborted) return;
+          abort.abort();
+          throw new Error("cancelled");
+        },
+      });
+      const { registry } = await compactedRegistry(stub, {
+        readIdentity: async () => ({ id: "acct" }),
+        readAccount: async () => ({
+          status: "ready",
+          plan: { kind: "chat", title: "Pro" },
+          budget: { usagePercentage: usage, paygEnabled: true },
+        }),
+      });
+      if (aborted) {
+        await expect(
+          registry.run(runInput("ses-1", [checkpoint, "next"], { signal: abort.signal })),
+        ).rejects.toThrow(/abort/i);
+      }
+      await expect(registry.run(runInput("ses-1", [checkpoint, "next"]))).rejects.toThrow(
+        /allowance is fully spent/,
+      );
+      expect(stub.calls.prompts.slice(1)).toEqual(["/compact"]);
+    });
+  });
+
+  describe("prompts Vibe rejects as invalid (-32602)", () => {
+    /** The facade's shape: a wrapped error with Vibe's reply as its cause. */
+    const rejected = (message: string) =>
+      Object.assign(
+        new Error(`session/prompt rejected: ${message}`, {
+          cause: Object.assign(new Error(message), { code: -32602 }),
+        }),
+        { code: "protocol" },
+      );
+
+    it("keeps the session usable and delivers the message again", async () => {
+      const stub = makeStubCreateAgent({
+        chunks: ["ok"],
+        firstRunError: { error: rejected("Too many file mentions: 99") },
+      });
+      const registry = makeRegistry(stub);
+      await expect(registry.run(runInput("ses-1", ["first"]))).rejects.toThrow(
+        /Too many file mentions/,
+      );
+      await registry.run(runInput("ses-1", ["first", "second"]));
+      expect(stub.calls.prompts).toHaveLength(2);
+      expect(stub.calls.prompts[1]).toContain("first");
+      expect(stub.calls.prompts[1]).toContain("second");
+      expect(stub.calls.creates).toBe(1);
+    });
+
+    it("still refuses to guess once Vibe has worked on the prompt", async () => {
+      const stub = makeStubCreateAgent({
+        chunks: ["ok"],
+        eventsOnRun: [{ sessionUpdate: "tool_call", toolCallId: "tc-1", title: "Edit a.ts" }],
+        firstRunError: { error: rejected("bad params"), afterEvents: true },
+      });
+      const registry = makeRegistry(stub);
+      await expect(registry.run(runInput("ses-1", ["first"]))).rejects.toThrow(/bad params/);
+      await expect(registry.run(runInput("ses-1", ["first", "second"]))).rejects.toThrow(
+        /could not be proven/,
+      );
+      expect(stub.calls.prompts).toHaveLength(1);
+    });
+
+    it("opens the session again when Vibe no longer knows it", async () => {
+      let known = false;
+      const stub = makeStubCreateAgent({
+        chunks: ["ok"],
+        onPrompt: (text) => {
+          if (text !== "second" || known) return;
+          known = true;
+          throw rejected("Session not found: sess-stub");
+        },
+      });
+      const registry = makeRegistry(stub);
+      await registry.run(runInput("ses-1", ["first"]));
+      await expect(registry.run(runInput("ses-1", ["first", "second"]))).rejects.toThrow(
+        /not found/,
+      );
+      expect(stub.calls.disposed).toBe(1);
+      await registry.run(runInput("ses-1", ["first", "second"]));
+      expect(stub.calls.loads).toHaveLength(1);
+      expect(stub.calls.prompts.slice(1)).toEqual(["second", "second"]);
+    });
   });
 
   it("retires idle sessions and resumes them with session/load", async () => {

@@ -24,6 +24,10 @@ import { join } from "node:path";
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MAX_IMAGES_PER_PROMPT = 8;
 export const MAX_ATTACHMENT_STORE_BYTES = 256 * 1024 * 1024;
+/** A temp file this old was left by a process that died during `put`. */
+const LEFTOVER_TMP_MS = 60 * 60 * 1000;
+const PAYLOAD_NAME = /^[0-9a-f]{64}$/;
+const TMP_NAME = /^[0-9a-f]{64}\.\d+\.[0-9a-f-]{36}\.tmp$/;
 /** Media types the ACP runtime accepts as image blocks. */
 export const ACP_IMAGE_TYPES = new Set([
   "image/png",
@@ -122,7 +126,7 @@ export class AttachmentStore {
 
   totalBytes(): number {
     let total = 0;
-    for (const name of this.list()) {
+    for (const name of this.list(PAYLOAD_NAME)) {
       try {
         total += statSync(join(this.dir, name)).size;
       } catch {
@@ -132,9 +136,20 @@ export class AttachmentStore {
     return total;
   }
 
-  /** Deletes every stored payload whose hash is not referenced; best effort. */
+  /**
+   * Deletes every stored payload whose hash is not referenced, and temp files
+   * old enough that no live `put` still writes them; best effort.
+   */
   sweep(keep: ReadonlySet<string>): void {
-    for (const name of this.list()) {
+    for (const name of this.list(TMP_NAME)) {
+      const path = join(this.dir, name);
+      try {
+        if (Date.now() - statSync(path).mtimeMs > LEFTOVER_TMP_MS) rmSync(path, { force: true });
+      } catch {
+        // Gone already, or locked (Windows): the next sweep tries again.
+      }
+    }
+    for (const name of this.list(PAYLOAD_NAME)) {
       if (keep.has(name)) continue;
       try {
         rmSync(join(this.dir, name), { force: true });
@@ -144,9 +159,9 @@ export class AttachmentStore {
     }
   }
 
-  private list(): string[] {
+  private list(shape: RegExp): string[] {
     try {
-      return readdirSync(this.dir).filter((name) => /^[0-9a-f]{64}$/.test(name));
+      return readdirSync(this.dir).filter((name) => shape.test(name));
     } catch {
       return [];
     }

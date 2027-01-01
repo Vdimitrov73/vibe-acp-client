@@ -26,6 +26,8 @@ export interface StubConfig {
   readonly failRunTask?: boolean;
   /** The first runTask rejects with this; `afterEvents` sends eventsOnRun first. */
   readonly firstRunError?: { readonly error: unknown; readonly afterEvents?: boolean };
+  /** Runs for every prompt after it is recorded; a rejection fails the prompt. */
+  readonly onPrompt?: (text: string, signal?: AbortSignal) => Promise<void> | void;
   readonly failLoad?: boolean;
   /** Wire id of the thinking option (default "thinking"). */
   readonly thinkingOptionId?: string;
@@ -391,6 +393,7 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
             typeof block === "object" && block !== null && (block as { type?: unknown }).type === "text",
         );
         calls.prompts.push(firstText?.text ?? "");
+        await config.onPrompt?.(firstText?.text ?? "", runOptions?.signal);
         if (config.failPreAdmission === true) {
           throw Object.assign(new Error("invalid params"), { code: -32602 });
         }

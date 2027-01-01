@@ -182,7 +182,7 @@ export function writeCatalogCache(
     .slice(2)}.tmp`;
   try {
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(tempPath, JSON.stringify(row), "utf8");
+    writeFileSync(tempPath, JSON.stringify(row), { encoding: "utf8", mode: 0o600 });
     renameSync(tempPath, path);
   } catch {
     try {

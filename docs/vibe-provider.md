@@ -173,7 +173,9 @@ either streams the install/upgrade command as the reply and spawns nothing.
 3. **Compaction mirroring:** the deterministic compaction hook also records
    what the checkpoint covered. The next turn whose request opens with
    OpenCode's `<conversation-checkpoint>` first asks Vibe to `/compact`
-   once per checkpoint (best-effort), then delivers the swallowed messages
+   once per checkpoint (best-effort: a failure shows one warning and is not
+   retried, since each attempt may be billed; an aborted one runs again on
+   the next turn), then delivers the swallowed messages
    followed by the post-checkpoint ones — so Vibe's native compaction
    (your `auto_compact_threshold`) does the heavy lifting inside the
    session, and the published 1M context is real, not a flattening cap.
@@ -398,7 +400,8 @@ either streams the install/upgrade command as the reply and spawns nothing.
   ids/counts/hashes/references only, never message text. Pending fork and
   revert cuts and journal ids filled by `ensureJournalIds` loads are persisted
   atomically with the row so branch operations survive reload/restart. An inflight
-  marker is written before dispatch; pre-admission refusals unmark,
+  marker is written before dispatch; pre-admission refusals (such as a
+  `-32602` before Vibe worked on the prompt) unmark,
   stale-turn refusals cancel-and-resend under bounded backoff, and any
   other interrupted turn must be proven against a `session/load` replay
   (count + tail) before anything is sent again. A turn still in flight at
@@ -415,7 +418,10 @@ either streams the install/upgrade command as the reply and spawns nothing.
   `opencode serve`) keep each other's sessions; two processes driving the
   same session are still last-writer-wins, because rows are loaded once per
   process. A missing file reads as empty; lock or sharing errors are retried
-  briefly and then fail the turn with nothing sent.
+  briefly and then fail the turn with nothing sent. A damaged row affects
+  only its own session: optional fields are left out, a row without its core
+  fields is dropped and re-seeds, and a row that may hold an unproven
+  delivery is kept as refused.
 - **Allowance gate (Phase 2, see Trust boundary).** Before the first
   prompt of a session (and after model changes) the provider reads
   `_identity/read` + `_account/read` and fails closed unless the account

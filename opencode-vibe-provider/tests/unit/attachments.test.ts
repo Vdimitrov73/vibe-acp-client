@@ -1,4 +1,12 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -51,6 +59,18 @@ describe("AttachmentStore", () => {
 
     expect(store.put(PNG, "image/png")).toEqual(ref);
     expect(store.get(ref)).toEqual(PNG);
+  });
+
+  it("sweeps temp files a dead process left, but not a fresh one (C5)", () => {
+    const store = new AttachmentStore(dir);
+    const keep = store.put(PNG, "image/png");
+    const leftover = `${keep.sha256}.123.${randomUUID()}.tmp`;
+    const active = `${keep.sha256}.456.${randomUUID()}.tmp`;
+    for (const name of [leftover, active, "notes.tmp"]) writeFileSync(join(dir, name), "x");
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    for (const name of [leftover, "notes.tmp"]) utimesSync(join(dir, name), old, old);
+    store.sweep(new Set([keep.sha256]));
+    expect(readdirSync(dir).sort()).toEqual([keep.sha256, active, "notes.tmp"].sort());
   });
 
   it("sweeps unreferenced payloads only", () => {

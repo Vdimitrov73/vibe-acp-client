@@ -7,7 +7,9 @@
  * exclusive lockfile covering the whole read/merge/write/rename
  * sequence (N3), so concurrent processes cannot lose each other's
  * rows; a torn or oversized file reads as empty rather than failing
- * activation, which costs one re-seed - the pre-R11 behaviour. The
+ * activation, which costs one re-seed - the pre-R11 behaviour. A damaged
+ * row costs only its own session: it is dropped (one re-seed), or kept as
+ * refused when it may hold an unproven delivery. The
  * host `ctx.storage`
  * Effect API exists, but its promise-context shape is unverified from
  * this plugin's ctx; the config-dir file matches the catalogue-cache
@@ -375,30 +377,113 @@ function isImageRef(value: unknown): boolean {
   );
 }
 
-function isOptionalCut(value: unknown): boolean {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+function isNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isCount(value: unknown): value is number {
+  return Number.isInteger(value) && (value as number) >= 0;
+}
+
+function isListOf(value: unknown, item: (entry: unknown) => boolean): boolean {
+  return Array.isArray(value) && value.every(item);
+}
+
+function isOptional(value: unknown, check: (entry: unknown) => boolean): boolean {
+  return value === undefined || check(value);
+}
+
+/** What a session cannot be resumed without, and every row has always had. */
+function hasCoreFields(record: Record<string, unknown>): boolean {
   return (
-    value === undefined ||
-    (typeof value === "number" && Number.isInteger(value) && value >= 0)
+    isString(record["vibeSessionId"]) &&
+    isString(record["cwd"]) &&
+    isString(record["modelId"]) &&
+    (record["thinking"] === null || isString(record["thinking"])) &&
+    isCount(record["messages"]) &&
+    isListOf(record["deliveredFingerprints"], isString) &&
+    isListOf(record["deliveredImages"], (refs) => isListOf(refs, isImageRef)) &&
+    isOptional(record["pendingForkCut"], isCount) &&
+    isOptional(record["pendingRevertCut"], isCount)
   );
 }
 
-function isRow(value: unknown): value is SessionRow {
-  if (typeof value !== "object" || value === null) return false;
-  const record = value as Record<string, unknown>;
+function isInflight(value: unknown): boolean {
   return (
-    record["v"] === SESSION_STORE_VERSION &&
-    typeof record["sessionID"] === "string" &&
-    record["sessionID"].length > 0 &&
-    typeof record["vibeSessionId"] === "string" &&
-    Array.isArray(record["deliveredFingerprints"]) &&
-    record["deliveredFingerprints"].every((f) => typeof f === "string") &&
-    Array.isArray(record["deliveredImages"]) &&
-    record["deliveredImages"].every(
-      (refs) => Array.isArray(refs) && refs.every((ref) => isImageRef(ref)),
-    ) &&
-    isOptionalCut(record["pendingForkCut"]) &&
-    isOptionalCut(record["pendingRevertCut"])
+    isRecord(value) &&
+    isListOf(value["deliveredFingerprints"], isString) &&
+    isListOf(value["imageRefs"], isImageRef) &&
+    isCount(value["messagesBefore"]) &&
+    isString(value["lastText"]) &&
+    typeof value["seed"] === "boolean"
   );
+}
+
+/** Fields a session also runs without; a damaged one is left out of the row. */
+const OPTIONAL_FIELDS: Readonly<Record<string, (value: unknown) => boolean>> = {
+  workspaceTrust: (value) => value === "trusted" || value === "session" || value === "untrusted",
+  baseline: (value) =>
+    isRecord(value) &&
+    ["input", "cached", "output"].every((key) => isOptional(value[key], isNumber)),
+  spend: (value) => isRecord(value) && isNumber(value["usd"]) && isNumber(value["reading"]),
+  title: isString,
+  claimedTitle: isString,
+  journal: (value) =>
+    isListOf(
+      value,
+      (item) => isRecord(item) && isCount(item["covers"]) && isOptional(item["id"], isString),
+    ),
+  foreign: (value) => isListOf(value, isString),
+  pendingWakes: (value) => isListOf(value, isString),
+  committedWakes: (value) => isListOf(value, isString),
+  updatedAt: isNumber,
+};
+
+/**
+ * A stored row that is safe to load, or null for one that only costs its
+ * session a re-seed. A row that may hold an unproven delivery is never
+ * dropped for damage: without it the same prompt could run twice, so it
+ * comes back as `stale`, which refuses the session.
+ */
+function readRow(value: unknown): SessionRow | null {
+  if (!isRecord(value) || value["v"] !== SESSION_STORE_VERSION) return null;
+  const sessionID = value["sessionID"];
+  if (!isString(sessionID) || sessionID.length === 0) return null;
+  const { inflight, stale, ...rest } = value;
+  const unproven = inflight !== undefined || (stale !== undefined && stale !== false);
+  if (!hasCoreFields(rest)) {
+    if (!unproven) return null;
+    return {
+      v: SESSION_STORE_VERSION,
+      sessionID,
+      vibeSessionId: isString(rest["vibeSessionId"]) ? rest["vibeSessionId"] : "",
+      cwd: isString(rest["cwd"]) ? rest["cwd"] : "",
+      modelId: isString(rest["modelId"]) ? rest["modelId"] : "",
+      thinking: null,
+      deliveredFingerprints: [],
+      deliveredImages: [],
+      messages: 0,
+      stale: true,
+      ...(isNumber(rest["updatedAt"]) ? { updatedAt: rest["updatedAt"] } : {}),
+    };
+  }
+  for (const [field, check] of Object.entries(OPTIONAL_FIELDS)) {
+    if (!isOptional(rest[field], check)) delete rest[field];
+  }
+  const proven = isOptional(inflight, isInflight);
+  return {
+    ...rest,
+    ...(proven && inflight !== undefined ? { inflight } : {}),
+    ...(!proven || (stale !== undefined && stale !== false) ? { stale: true } : {}),
+  } as unknown as SessionRow;
 }
 
 /** Serializes rows under the store's byte ceiling, evicting like the row cap. */
@@ -430,7 +515,9 @@ export class FileSessionStore implements SessionStore {
       return [];
     }
     if (!Array.isArray(parsed)) return [];
-    return retainRows(parsed.filter(isRow));
+    return retainRows(
+      parsed.map((value: unknown) => readRow(value)).filter((row) => row !== null),
+    );
   }
 
   /**

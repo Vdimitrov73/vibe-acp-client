@@ -25,6 +25,17 @@ All notable changes to this project are documented here. The format follows
 - The next prompt waits for the account read that follows each turn, and a
   steered follow-up after a host-tool call passes the allowance check too.
 - A turn that runs while Vibe reports no usage percentage now shows one warning.
+- One damaged row in `vibe-agent-sessions.json` no longer blocks every session.
+  Only its own session is affected: it starts over from the OpenCode history, or
+  stays refused when a prompt in it may already have run.
+- A prompt that Vibe rejects as invalid (`-32602`) no longer leaves the session
+  waiting for proof of delivery, which could lock it for good.
+- A failed `/compact` after OpenCode compacts a conversation now shows one
+  warning, and an aborted one runs again on the next turn. The allowance is
+  checked again after compacting, before your message is sent.
+- Cancelling a call that is still waiting for a free Vibe slot ends it at once.
+- Temporary attachment files left by a crash are removed after an hour, and the
+  model catalogue cache is now readable only by its owner.
 
 ### Documentation
 

@@ -219,6 +219,30 @@ describe("VibeLanguageModel", () => {
     expect(result.content).toEqual([{ type: "text", text: "ok" }]);
   });
 
+  it("settles an aborted call that is still queued for a slot (F1)", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const semaphore = createSemaphore(1);
+    const release = await semaphore.acquire();
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore,
+      createAgent: stub.createAgent,
+    });
+    const abort = new AbortController();
+    const generated = model.doGenerate(callOptions({ abortSignal: abort.signal }));
+    const { stream } = await model.doStream(callOptions({ abortSignal: abort.signal }));
+    abort.abort();
+    // The slot is still held: both settle without waiting for it.
+    await expect(generated).rejects.toThrow(/abort/i);
+    const types: string[] = [];
+    for await (const part of stream) types.push(part.type);
+    expect(types).toEqual(["stream-start", "error", "finish"]);
+    expect(stub.calls.creates).toBe(0);
+
+    release();
+    const next = await model.doGenerate(callOptions());
+    expect(next.content).toEqual([{ type: "text", text: "ok" }]);
+  });
+
   it("relays mapped permissions through assert with save: [] and denies unmapped kinds", async () => {
     const stub = makeStubCreateAgent({ chunks: ["ok"] });
     const assert = vi.fn(async () => undefined);
