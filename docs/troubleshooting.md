@@ -176,19 +176,46 @@ In the provider plugin, prompts surface in OpenCode's permission UI; the
 standalone `--check` has no interactive listener and requests are denied
 immediately. For provider sessions:
 
-- The default policy is ask. A prompt stays visible until you answer.
+- A prompt appears only when an OpenCode rule says `ask` (see the next section).
+  It stays visible until you answer.
 - The manager denies after 5 minutes (`DEFAULT_PERMISSION_TIMEOUT_MS`) and the
   agent receives `cancelled`, which Vibe treats as deny. You can also cancel the
   whole turn with Esc, which sends `session/cancel` and answers every pending
   request as cancelled.
-- Dangerous requests (execute/edit/write/delete/move, or any session-wide or
-  permanent grant) are never auto-approved, even if a future policy allows
-  reads. There is no configuration value that turns them into automatic
-  approvals.
+- The client never approves a dangerous request (execute/edit/write/delete/move,
+  or any session-wide or permanent grant) on its own. In OpenCode, an `allow`
+  rule does grant one, a single call at a time.
 - If a prompt appears stuck after a cancel, check that the turn actually ended
   in the log; a lost connection also answers pending requests as cancelled.
 - If the consumer is running without an interactive listener (headless), requests are
   denied immediately rather than left hanging.
+
+## No permission prompt appears
+
+Two sets of rules apply before the provider shows a prompt:
+
+1. **Vibe decides whether to ask.** Calls its approval policy allows run without
+   asking anyone. With `default_approval_policy = "smart-approve"`, which an
+   organization can set for its members, Vibe runs the calls it judges safe, such
+   as creating a file in the project. It still asks for protected files such as
+   `.envrc`. The provider cannot change this.
+2. **OpenCode decides what to do when Vibe asks.** Its
+   [default policy](https://opencode.ai/docs/permissions/) allows everything
+   except reading `.env` files, so the request is granted with no prompt.
+
+To be asked about file changes and commands, add `ask` rules to `opencode.json`:
+
+```json
+{
+  "permissions": [
+    { "action": "edit", "resource": "*", "effect": "ask" },
+    { "action": "shell", "resource": "*", "effect": "ask" }
+  ]
+}
+```
+
+Vibe models then prompt only for the calls Vibe asks about. The rules apply to
+your other models too, which will prompt for every edit and command.
 
 ## Model catalogue cache and explicit refresh
 
@@ -339,7 +366,7 @@ from stdin.
   is explicit and executable from WSL.
 - The OpenCode provider plugin on Windows (`opencode-vibe-provider`):
   its `node_modules/vibe-acp-client` must be resolvable by Windows Node/Bun.
-  The provider depends on `vibe-acp-client@^0.5.11` from the npm registry, so a
+  The provider depends on `vibe-acp-client@^0.5.12` from the npm registry, so a
   clean `npm ci` installs a real package copy. If a tree predates that rule or
   was created from WSL with an old `file:..` link, Windows may log
   `failed to load plugin` / `Cannot find package 'vibe-acp-client'` and

@@ -11,7 +11,7 @@ OpenCode provider plugin, `docs/vibe-provider.md`.
 Distribution is dual install: recommended npm plugin installation for users,
 and a Git source checkout with `npm run setup` for development. Both
 `vibe-acp-client` and `opencode-vibe-provider` are public packages; the
-provider depends on `vibe-acp-client` by caret semver (`^0.5.11`) resolved from
+provider depends on `vibe-acp-client` by caret semver (`^0.5.12`) resolved from
 the npm registry. Publishing is a job someone starts by hand, on GitHub
 (`publish.yml`) or GitLab; no push or tag publishes. See
 `docs/distribution.md`.
@@ -101,7 +101,8 @@ is the provider plugin:
 - Vibe's own builtin tools remain governed by Vibe's permission system (F2):
   the ACP path jail and session-workspace containment do not sandbox them.
   Never describe a provider session as sandboxed, and never auto-approve
-  requests. Provider permissions arrive through OpenCode's prompt.
+  requests. OpenCode's permission rules decide provider requests; it prompts
+  only where a rule says `ask`.
 - The host-tools bridge (`opencode-vibe-provider/src/bridge.ts`) is off by
   default and file-only opt-in via `vibe-agent.json`; it is independent of
   the removed delegate tool and must keep working without it.
@@ -144,7 +145,7 @@ npm run typecheck
 npm test                 # unit, fake-agent integration and loading suites
 ```
 
-It resolves the root through `"vibe-acp-client": "^0.5.11"` from the npm
+It resolves the root through `"vibe-acp-client": "^0.5.12"` from the npm
 registry. For a source checkout, `scripts/setup-source.mjs` overlays a freshly
 packed local root tarball over the provider's `node_modules/vibe-acp-client`
 copy with `--no-save --ignore-scripts`, preserving the locked dependency

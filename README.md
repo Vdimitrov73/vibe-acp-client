@@ -41,13 +41,13 @@ builds. See [docs/distribution.md](docs/distribution.md).
 ## Prerequisites
 
 - **Node.js >= 22.19.0** and npm (verified with Node 22.24.0 and npm 10.8.2;
-  the v0.5.11 root lockfile is generated with Node 24.15.0 and npm 12.0.2). One
+  the v0.5.12 root lockfile is generated with Node 24.15.0 and npm 12.0.2). One
   floor covers both packages: the provider's OpenCode v2 host SDK
   (`@opencode/plugin` -> `@opencode/util` -> `@effect/platform-node` -> `undici`
   8) declares it.
 - **OpenCode v2** with the V2 plugin API (`@opencode/plugin@^2.0.0`). The V1
   plugin API and any v3+ runtime are out of scope. Last tested with OpenCode
-  2.7.0 on Linux (WSL) and 2.6.6 on Windows; see
+  2.7.0 on Linux (WSL) and Windows; see
   [what was run](docs/vibe-provider.md#verification). Other releases are not
   claimed as tested.
 - The official **Vibe CLI**, installed and authenticated, providing `vibe-acp`
@@ -178,7 +178,7 @@ directory) to that environment's absolute `vibe-acp` path.
 The diagnostic CLI is optional for npm users. Run it without a global install
 with `npx vibe-acp-client --check`, or install the `vibe-acp-client` CLI
 globally with `npm install -g vibe-acp-client` and run
-`vibe-acp-client --check`. Append `@0.5.11` to either command to pin this
+`vibe-acp-client --check`. Append `@0.5.12` to either command to pin this
 release.
 
 `vibe-agent/<alias>` models then appear in the model picker. If the harness is
@@ -195,14 +195,14 @@ and [docs/vibe-provider.md](docs/vibe-provider.md).
 Clone the release tag with Git. GitLab is the primary repository:
 
 ```sh
-git clone --branch v0.5.11 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
+git clone --branch v0.5.12 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
 GitHub is an alternative mirror:
 
 ```sh
-git clone --branch v0.5.11 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
+git clone --branch v0.5.12 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
@@ -219,7 +219,7 @@ npm run setup
    dependencies and compiles the shared facade and diagnostic CLI).
 2. Packs the freshly built root package into a temporary directory.
 3. `npm ci` in `opencode-vibe-provider/` (installs provider
-   dependencies, including the published `vibe-acp-client@^0.5.11` semver
+   dependencies, including the published `vibe-acp-client@^0.5.12` semver
    dependency from the npm registry).
 4. Installs the freshly packed local root tarball over the provider's
    `node_modules/vibe-acp-client` copy with
@@ -334,7 +334,7 @@ npx vibe-acp-client --check   # or: vibe-acp-client --check (global CLI)
 ```
 
 You can also install the diagnostic CLI globally with
-`npm install -g vibe-acp-client` (append `@0.5.11` to pin this release). From a
+`npm install -g vibe-acp-client` (append `@0.5.12` to pin this release). From a
 source checkout, run the diagnostic from the repository root:
 
 ```sh
@@ -416,11 +416,11 @@ cd opencode-vibe-provider && npm test
 The provider suite includes unit and fake-agent integration tests plus
 real-host suites (`loading`, `form-visibility`, `elicitation-e2e`) that skip
 unless `OPENCODE_TEST_BIN` points at an OpenCode executable or `opencode` is on
-`PATH`. The last WSL run passed 512/512 on OpenCode 2.7.0. The last Windows run
-was on an older release: 303/303 non-PTY on OpenCode 2.6.6. These suites use the
-fake agent. With the real Mistral Vibe, 3.2.10 passed the `--check` handshake,
-and 3.2.7 is the last version verified beyond it. No other release is claimed as
-tested. No test sends a prompt to the real harness.
+`PATH`. On OpenCode 2.7.0 the last runs passed 512 of 512 tests on WSL, and 500
+on Windows with 12 skipped. These suites use the fake agent, and no test sends a
+prompt to the real harness. The real Mistral Vibe 3.2.10 was checked by hand in
+[interactive sessions](docs/vibe-provider.md#verification) on both systems. No
+other release is claimed as tested.
 
 ## Configuration
 
@@ -510,8 +510,9 @@ npm `.cmd` shim is needed for a global install; without one, invoke
   (symlink-safe) with read/write byte caps when a consumer enables those
   handlers.
 - Permissions default to ask; dangerous or session-wide grants are never
-  auto-approved; timeouts deny. Provider permission requests arrive through
-  OpenCode's own prompt.
+  auto-approved; timeouts deny. In the provider, OpenCode's permission rules
+  answer instead, and by default they allow most actions without a prompt. See
+  [how to get prompts](docs/troubleshooting.md#no-permission-prompt-appears).
 - Credentials are never read, copied or logged; the child gets an allowlisted
   environment.
 - No network server, no direct Mistral API, no shell string execution. Spawns

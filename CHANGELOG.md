@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.12] - 2027-01-01
 
 ### Changed
 
@@ -59,6 +59,10 @@ All notable changes to this project are documented here. The format follows
 - To allow longer silent turns, set `promptIdleTimeoutMs` as a provider option or
   in `vibe-agent.json`. Troubleshooting wrongly named the client `config.json`,
   where the key has no effect.
+- The docs wrongly said that every Vibe permission request shows a prompt.
+  OpenCode's permission rules decide, and by default they allow most actions
+  without asking. Troubleshooting now explains when no prompt appears and which
+  rules to add if you want one.
 - The tested versions, the ACP compatibility matrix, the architecture document
   and the live-check notes now describe the current code.
 

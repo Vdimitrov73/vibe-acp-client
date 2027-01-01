@@ -55,7 +55,7 @@ provider package next to any existing plugins, and restart OpenCode:
 ```
 
 The optional diagnostic CLI can be run with
-`npx vibe-acp-client@0.5.11 --check` without a global install.
+`npx vibe-acp-client@0.5.12 --check` without a global install.
 
 ### Source checkout
 
@@ -65,7 +65,7 @@ cd opencode-vibe-provider
 npm test         # headless verification
 ```
 
-The provider depends on the published `vibe-acp-client@^0.5.11` package.
+The provider depends on the published `vibe-acp-client@^0.5.12` package.
 `scripts/setup-source.mjs` packs the freshly built local root tarball and
 installs it over the provider's `node_modules/vibe-acp-client` copy with
 `--no-save --ignore-scripts`, so a source checkout always runs its own root
@@ -206,7 +206,9 @@ either streams the install/upgrade command as the reply and spawns nothing.
    outside) assert `external_directory` for the parent-directory glob before
    the action.
    Every assert uses `save: []` and one-time-only answers; anything else is
-   denied without asking. Deleted OpenCode sessions dispose their Vibe
+   denied without asking. OpenCode's rules decide each assert, so a prompt
+   appears only where a rule says `ask`; its base policy allows everything
+   except `.env` reads. Deleted OpenCode sessions dispose their Vibe
    session immediately.
 
 ## Limitations (vs. the reference provider)
@@ -249,7 +251,7 @@ either streams the install/upgrade command as the reply and spawns nothing.
   allowed when `<tool>` was advertised to the session; OpenCode runs the real
   host tool afterwards under its own permission checks. The permission bridge
   stays active while a call is parked and through the resumed turn, so asks
-  made there still reach the user; an abandoned park's turn is denied. When
+  made there still reach OpenCode; an abandoned park's turn is denied. When
   `subagent` is in
   the allowlist, every spawned `vibe-acp` child also gets
   `VIBE_ENABLE_SUBAGENTS=false`. That environment layer outranks user and
@@ -481,8 +483,9 @@ the `[[models]]` fields of the managed-config cache/local `config.toml` are
 read for context limits, vision flags and name/alias pairs only — no other
 keys are parsed and nothing from those files is logged. Children advertise
 no ACP client fs/terminal capability (Phase 0): Vibe uses its native tools,
-so every operation arrives as a permission request OpenCode decides; the
-standalone CLI keeps the jail-guarded client handlers. The one other Vibe
+so Vibe's own approval policy decides which operations ask, and OpenCode's
+permission rules answer those; the standalone CLI keeps the jail-guarded client
+handlers. The one other Vibe
 home read is the VIBE_HOME `AGENTS.md` content compared (never logged)
 when a forwarded system block matches it exactly, for the trust-gated
 instruction dedup. `VIBE_HOME` applies to these reads and to every spawned
@@ -522,8 +525,12 @@ Last runs, all with the fake agent:
 
 | Host | OpenCode | Full provider suite | When |
 |---|---|---|---|
-| WSL | 2.7.0 | 512/512 | 2027-01-01 |
-| Windows | 2.6.6 | 303/303 non-PTY (the POSIX pty tests skip on `win32`) | release 0.5.5, not rerun since |
+| WSL | 2.7.0 | 512 passed | 2027-01-01 |
+| Windows | 2.7.0 | 500 passed, 12 skipped (POSIX-only tests) | 2027-01-01 |
 
-With the real Mistral Vibe, 3.2.10 passed the `--check` handshake on WSL;
-3.2.7 is the last version verified beyond the handshake.
+The real Mistral Vibe 3.2.10 was checked by hand on 2027-01-01 with OpenCode
+2.7.0. On both systems, interactive sessions remembered the conversation, created
+a file, showed a question form, and continued after an undo that followed
+`/compact` and after a restart. The permission prompt and the messages sent after
+`/compact` were confirmed on WSL only, and cancelling a turn on Windows only. A
+spent weekly allowance has been tested only with the fake agent.

@@ -15,7 +15,7 @@ discovery, limits, and internals: [`docs/vibe-provider.md`](https://github.com/V
   packages.
 - OpenCode **v2** with the V2 plugin API (`@opencode/plugin@^2.0.0`). The V1
   API and any v3+ runtime are out of scope. Last tested with OpenCode 2.7.0 on
-  Linux (WSL) and 2.6.6 on Windows; no other release is claimed as tested.
+  Linux (WSL) and Windows; no other release is claimed as tested.
 - The official Vibe CLI, installed and authenticated, providing `vibe-acp`.
   This plugin never reads or manages Vibe credentials.
 - A project directory you want the agent to work in.
@@ -156,17 +156,17 @@ and [`docs/troubleshooting.md`](https://github.com/Vdimitrov73/vibe-acp-client/b
 
 ## Developer / Source Installation
 
-Clone the `v0.5.11` tag. GitLab is the primary repository:
+Clone the `v0.5.12` tag. GitLab is the primary repository:
 
 ```sh
-git clone --branch v0.5.11 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
+git clone --branch v0.5.12 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
 GitHub is an alternative mirror:
 
 ```sh
-git clone --branch v0.5.11 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
+git clone --branch v0.5.12 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
@@ -184,7 +184,7 @@ npm run setup
    facade and diagnostic CLI).
 2. Packs the freshly built root package into a temporary directory.
 3. Provider: `npm ci` (installs dependencies, including the
-   published `vibe-acp-client@^0.5.11` semver dependency from the npm registry).
+   published `vibe-acp-client@^0.5.12` semver dependency from the npm registry).
 4. Installs the freshly packed local root tarball over the provider's
    `node_modules/vibe-acp-client` copy with
    `--no-save --ignore-scripts`, so the checkout always runs its own root code
@@ -369,10 +369,12 @@ outcome. The `./trace` package export exposes the same summarizer.
 
 Vibe's own builtin tools run inside the `vibe-acp` process and are **not
 sandboxed** by this plugin (finding F2, [`SECURITY.md`](https://github.com/Vdimitrov73/vibe-acp-client/blob/main/SECURITY.md));
-approvals surface through OpenCode's permission prompt and are capped at
-one-time grants. No agent loop, no direct Mistral API, no credential access,
-no network server (sole exception: the off-by-default host-tools bridge's
-local IPC socket under the temp directory, no TCP).
+OpenCode's permission rules answer Vibe's requests, and every grant is for one
+call only. By default those rules allow most actions without a prompt; see
+[how to get prompts](https://github.com/Vdimitrov73/vibe-acp-client/blob/main/docs/troubleshooting.md#no-permission-prompt-appears).
+No agent loop, no direct Mistral API, no credential access, no network server
+(sole exception: the off-by-default host-tools bridge's local IPC socket under
+the temp directory, no TCP).
 
 ## Verify
 
@@ -383,7 +385,7 @@ npx vibe-acp-client --check   # or: vibe-acp-client --check (global CLI)
 ```
 
 You can also install the diagnostic CLI globally with
-`npm install -g vibe-acp-client` (append `@0.5.11` to pin this release). From a
+`npm install -g vibe-acp-client` (append `@0.5.12` to pin this release). From a
 source checkout root, run the non-billable diagnostic:
 
 ```sh
@@ -410,11 +412,10 @@ cd opencode-vibe-provider && npm test
 The suite includes unit and fake-agent integration tests plus real-host suites
 (`loading`, `form-visibility`, `elicitation-e2e`) that skip unless
 `OPENCODE_TEST_BIN` points at an OpenCode executable or `opencode` is on
-`PATH`. The last WSL run passed 512/512 on OpenCode 2.7.0. The last Windows run
-was on an older release: 303/303 non-PTY on OpenCode 2.6.6. These suites use the
-fake agent. With the real Mistral Vibe, 3.2.10 passed the `--check` handshake,
-and 3.2.7 is the last version verified beyond it. No other release is claimed as
-tested. No test sends a prompt to the real harness.
+`PATH`. On OpenCode 2.7.0 the last runs passed 512 of 512 tests on WSL, and 500
+on Windows with 12 skipped. These suites use the fake agent, and no test sends a
+prompt to the real harness. The real Mistral Vibe 3.2.10 was checked by hand in
+interactive sessions on both systems. No other release is claimed as tested.
 
 Both packages need Node.js >= 22.19.0.
 

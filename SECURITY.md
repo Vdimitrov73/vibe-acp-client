@@ -98,17 +98,18 @@ routes through this client. They do not constrain the agent's own tools.
 - Therefore the client's path jail does not constrain Vibe's own tool
   execution. The control point for agent-side operations is Vibe's own
   permission system (`session/request_permission`), which the consumer
-  surfaces to the user (the provider bridges it to OpenCode's prompt; the
+  answers (the provider hands it to OpenCode's permission rules; the
   standalone `--check` has no interactive listener and denies): the default
   policy is ask, dangerous operations (tool kinds
   `execute`, `edit`, `write`, `delete`, `move`, or any session-wide or permanent
   grant) are never auto-approved, an unanswered request is denied after 5
   minutes, and a `cancelled` answer is a deny on the Vibe side. The client never
-  grants a permission silently and has no auto-approval mode; the provider's
-  narrow exception for Vibe's own approval gate ask before a bridged
-  `mcp_opencode_host.<tool>` call (only for advertised tools, with OpenCode
-  enforcing the host tool's own permissions afterwards) is documented in the
-  OpenCode provider section below.
+  grants a permission silently and has no auto-approval mode. In the provider,
+  OpenCode's rules give the answer, and by default they allow most actions
+  without a prompt. That, and the provider's narrow exception for Vibe's own
+  approval gate ask before a bridged `mcp_opencode_host.<tool>` call (only for
+  advertised tools, with OpenCode enforcing the host tool's own permissions
+  afterwards), are documented in the OpenCode provider section below.
 - The client cannot sandbox the agent process. That limitation is also recorded
   in the audit's remaining risks. Host-level protection - OS account and
   filesystem permissions, Vibe's own configuration and allow/deny settings, and
@@ -249,8 +250,13 @@ Never include API keys, tokens or the contents of `~/.vibe`.
   path jail nor any session-workspace containment sandboxes them. The
   control point is Vibe's own permission system, surfaced through the
   provider's bridge. Never describe a session as sandboxed.
-- Permission bridge: every Vibe `session/request_permission` for a native
-  tool reaches the OpenCode user through the native permission prompt. Sparse
+- Permission bridge: OpenCode's permission rules decide every Vibe
+  `session/request_permission` for a native tool. The user sees a prompt only
+  when a rule says `ask`. OpenCode's base policy allows everything except
+  reading `.env` files, so without an `ask` rule even a dangerous request is
+  granted with no prompt; docs/troubleshooting.md, "No permission prompt
+  appears", has the rules to add. Calls that Vibe's own approval policy allows
+  never become a request, so no OpenCode rule applies to them. Sparse
   requests (vibe 3.2.7 sends only `toolCallId` for main-session calls) are
   enriched from the tool-call details streamed earlier as `session/update`
   notifications; resources come from structured raw-input fields (`file_path`,
@@ -262,8 +268,8 @@ Never include API keys, tokens or the contents of `~/.vibe`.
   permanent or path-scoped; `save: []` is sent on every assert so nothing is
   persisted; an ACP tool kind the mapping does not know is denied without
   prompting; deny, abort or timeout answers `cancelled`, which Vibe reads as
-  deny. There is no auto-approval mode for native tools; the sole automatic
-  allow is Vibe's own gate ask for a bridged host tool
+  deny. The provider adds no auto-approval of its own for native tools; its sole
+  automatic allow is Vibe's own gate ask for a bridged host tool
   (`mcp_opencode_host.<tool>`), answered allow only when `<tool>` was
   advertised to that session. OpenCode then runs the host tool under its own
   permission checks, and unadvertised or unknown names are denied.
